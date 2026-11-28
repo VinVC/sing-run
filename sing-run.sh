@@ -156,6 +156,7 @@ _sing_run_show_help() {
   sing-run update-nodes <源>        # 更新指定源的节点列表
   sing-run update-nodes <源> --url <URL>  # 从指定 URL 更新
   sing-run update-nodes <源> --file <文件> # 从本地文件更新
+  sing-run update-date <源> YYYY-MM-DD   # 手动记录订阅到期日期
 
 域名规则管理:
   sing-run --rules                  # 显示自定义域名规则
@@ -775,6 +776,10 @@ sing-run() {
       else
         _sing_source_update "$@"
       fi
+      ;;
+    update-date)
+      shift
+      _sing_source_update_date "$@"
       ;;
     --help|-h)
       # Show help

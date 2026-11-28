@@ -150,6 +150,27 @@ _sing_source_set_instance() {
 # Source Listing and Information
 # =============================================================================
 
+_sing_source_update_date() {
+  local usage='用法: sing-run update-date <源> YYYY-MM-DD'
+  if [[ $# -eq 1 && ( "$1" == "-h" || "$1" == "--help" ) ]]; then
+    print -r -- "$usage"
+    return 0
+  fi
+  if [[ $# -ne 2 ]]; then
+    print -u2 -r -- "$usage"
+    return 2
+  fi
+  if [[ -z "$1" || "$1" == */* || "$1" == "." || "$1" == ".." ]] ||
+      ! _sing_source_is_valid "$1"; then
+    print -u2 -r -- "错误: 未知的源 '$1'"
+    return 2
+  fi
+
+  local cache_file="$SING_RUN_DIR/subscription-expiry/$1.date"
+  python3 "$SING_RUN_SCRIPT_DIR/scripts/subscription_expiry.py" set "$cache_file" -- "$2" || return $?
+  print -r -- "[$1] 到期日期已更新为 $2"
+}
+
 # List all available sources with their status and node details
 _sing_source_list() {
   echo ""
@@ -158,7 +179,7 @@ _sing_source_list() {
   echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   
   local info_pattern="${SING_RUN_NODE_FILTER_PATTERN:-剩余流量|下次重置|套餐到期|用户群|使用说明}"
-  local display_name color file node_count all_names
+  local display_name color file node_count all_names summary cache_file
   local region_name region_nodes active_node inst_source idx first
   
   for source in "${SING_RUN_SOURCE_ORDER[@]}"; do
@@ -175,7 +196,13 @@ _sing_source_list() {
     fi
     
     node_count=$(yq e '.proxies | length' "$file" 2>/dev/null || echo "0")
-    echo -e "  \033[${color}m[${source}]\033[0m \033[1m${display_name}\033[0m · ${node_count} 个节点"
+    cache_file="$SING_RUN_DIR/subscription-expiry/$source.date"
+    summary=""
+    if [[ -f "$cache_file" ]]; then
+      summary=$(python3 "$SING_RUN_SCRIPT_DIR/scripts/subscription_expiry.py" summary "$cache_file") || summary=""
+    fi
+    printf '  \033[%sm[%s]\033[0m \033[1m%s\033[0m · %s 个节点%s\n' \
+      "$color" "$source" "$display_name" "$node_count" "$summary"
     echo ""
     
     # Get all valid node names with a single yq call (same filter as _sing_region_get_nodes)

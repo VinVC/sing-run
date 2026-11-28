@@ -31,7 +31,7 @@ COPY sing-run.sh sing-run-system.sh sing-run-rules.sh sing-run-template.sh \
      sing-run-region.sh sing-run-instance.sh sing-run-source.sh sing-run-plugin.sh \
      sources.sh.example ./
 COPY templates/ ./templates/
-COPY scripts/parse_uri_subscription.py ./scripts/
+COPY scripts/parse_uri_subscription.py scripts/subscription_expiry.py ./scripts/
 
 RUN mkdir -p /data /app/plugins /app/custom && \
     ln -sf /data /root/.sing-run

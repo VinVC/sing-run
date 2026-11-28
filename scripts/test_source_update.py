@@ -72,12 +72,41 @@ pathlib.Path(args[args.index("-o") + 1]).write_text(os.environ["TEST_SUBSCRIPTIO
 ''')
         curl.chmod(0o755)
 
-    def update(self, *args, **env):
+    def invoke(self, *args, **env):
         return subprocess.run(
-            ["zsh", "-f", "-e", "-c", 'SING_PLUGIN_PATH=("$1"); source "$2"; shift 2; sing-run update-nodes "$@"',
+            ["zsh", "-f", "-e", "-c", 'SING_PLUGIN_PATH=("$1"); source "$2"; shift 2; '
+             'SING_RUN_DIR="$TEST_ROOT"; _sing_instance_is_running() { return 1; }; sing-run "$@"',
              "test", str(self.app / "plugins"), str(self.app / "sing-run.sh"), *args],
             env=dict(self.env, **env), capture_output=True, text=True, timeout=20,
         )
+
+    def update(self, *args, **env):
+        return self.invoke("update-nodes", *args, **env)
+
+    def test_manual_expiry_update(self):
+        nodes = self.root / "proxies-demo.yaml"
+        nodes.write_text("proxies: []\n")
+        cache = self.root / "subscription-expiry/demo.date"
+        for args in ((), ("demo",), ("unknown", "2099-12-20")):
+            result = self.invoke("update-date", *args)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertFalse(cache.exists())
+
+        result = self.invoke("update-date", "demo", "2099-12-20")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(cache.read_text(), "2099-12-20\n")
+        for invalid in ("2099-02-29", "20991220", "--help"):
+            result = self.invoke("update-date", "demo", invalid)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(cache.read_text(), "2099-12-20\n")
+
+        result = self.invoke("sources")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("0 个节点 · 到期 2099-12-20 · 剩余 ", result.stdout)
+        result = self.invoke("update-date", "demo", "2000-01-01")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("到期 2000-01-01", self.invoke("sources").stdout)
+        self.assertFalse((self.root / "requests").exists())
 
     def test_plugin_default_and_manual_overrides(self):
         requests = self.root / "requests"

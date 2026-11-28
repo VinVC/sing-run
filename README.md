@@ -329,11 +329,15 @@ sing-run update-nodes mp              # 更新指定源
 sing-run update-nodes mp --url <URL>  # 从指定 URL 更新
 sing-run update-nodes mp --file <文件> # 从本地文件更新
 sing-run update-nodes mp --string <BASE64> # 从 Base64 订阅内容更新
+sing-run update-date mp YYYY-MM-DD   # 手动记录指定源的到期日期
 ```
 
 配置了订阅下载插件时，使用 `sing-run update-nodes <源>` 调用插件。插件需要登录时，
 按终端提示输入凭据。也可显式指定 `--url`、`--file` 或 `--string` 手动导入。
 批量更新会尝试每个源，任一源失败时返回非零退出状态。
+
+到期日期需由用户输入，保存后通过 `sing-run sources` 查看。剩余天数按北京时间的自然日计算，
+到期当天显示 `0 天`，次日起隐藏。日期保存在本机的 `~/.sing-run/subscription-expiry/`。
 
 支持的输入格式：
 - **Clash YAML** - 包含 `proxies:` 的 YAML 配置（vmess / ss / vless）
