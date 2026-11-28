@@ -372,12 +372,14 @@ sing-run sources                      # 列出所有可用源及节点
 sing-run --help                       # 完整帮助信息
 ```
 
-### 单独启动 ChatGPT / Codex / T3 Code
+### 单独启动 ChatGPT / Codex / T3 Code / Antigravity
 
 ```bash
 sing-run chatgpt                      # 用日本实例的 HTTP 代理启动 ChatGPT
 sing-run chatgpt jp                   # 指定区域；请先手动退出 ChatGPT
 sing-run t3 jp                        # 用日本实例的 HTTP 代理启动 T3 Code
+sing-run antigravity                  # 用日本实例的 HTTP 代理启动 Antigravity
+sing-run antigravity usa              # 指定区域；请先手动退出 Antigravity
 sing-run codex                        # 用台湾实例的 HTTP 代理启动 Codex
 sing-run codex usa                    # 用指定区域的 HTTP 代理启动
 ```

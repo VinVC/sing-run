@@ -148,6 +148,8 @@ _sing_run_show_help() {
                                     # 请先退出 ChatGPT；不重启代理或 TUN
   sing-run t3 [区域]                # 用该区域的 HTTP 代理启动 T3 Code，默认 jp
                                     # 请先退出 T3 Code，再重新启动
+  sing-run antigravity [区域]       # 用该区域的 HTTP 代理启动 Antigravity，默认 jp
+                                    # 请先退出 Antigravity，再重新启动
   sing-run codex [区域]             # 用该区域的 HTTP 代理单独启动 Codex
                                     # 默认 tw，只作用于 Codex 进程
 
@@ -456,6 +458,10 @@ _sing_run_t3() {
   _sing_run_proxy_app t3 jp false "$@"
 }
 
+_sing_run_antigravity() {
+  _sing_run_proxy_app antigravity jp false "$@"
+}
+
 _sing_run_proxy_app_binary() {
   if [[ "$1" == "t3" ]]; then
     local app
@@ -467,8 +473,11 @@ _sing_run_proxy_app_binary() {
       fi
     done
     return 1
+  elif [[ "$1" == "antigravity" ]]; then
+    print -r -- "/Applications/Antigravity.app/Contents/MacOS/Antigravity"
+  else
+    print -r -- "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
   fi
-  print -r -- "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
 }
 
 _sing_run_proxy_app() {
@@ -478,6 +487,7 @@ _sing_run_proxy_app() {
   local app_label="ChatGPT"
   [[ "$app_command" == "codex" ]] && app_label="Codex"
   [[ "$app_command" == "t3" ]] && app_label="T3 Code"
+  [[ "$app_command" == "antigravity" ]] && app_label="Antigravity"
 
   if [[ "$region" == "-h" || "$region" == "--help" ]]; then
     cat << EOF
@@ -728,6 +738,10 @@ sing-run() {
     t3)
       shift
       _sing_run_t3 "$@"
+      ;;
+    antigravity)
+      shift
+      _sing_run_antigravity "$@"
       ;;
     restart)
       # Restart instances

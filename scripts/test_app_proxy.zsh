@@ -72,6 +72,9 @@ assert d["ELECTRON_RUN_AS_NODE"] == "unset", d
 PY
 [[ "$NO_PROXY" == "chatgpt.com" && "$no_proxy" == "*" ]] || fail "parent environment changed"
 
+[[ "$(_sing_run_proxy_app_binary antigravity)" == "/Applications/Antigravity.app/Contents/MacOS/Antigravity" ]] ||
+  fail "Antigravity must use its own executable"
+
 # A running app must be left alone, and neither path may change TUN.
 _sing_run_proxy_app_binary() { print -r -- "$tmp_dir/mock app"; }
 _sing_instance_is_running() { return 0; }
@@ -92,6 +95,11 @@ if sing-run t3 jp > "$tmp_dir/t3-running.out"; then
   fail "running T3 must require a manual quit"
 fi
 [[ "$(cat "$tmp_dir/t3-running.out")" == *"T3 Code 正在运行"* ]] || fail "T3 manual quit guidance missing"
+if sing-run antigravity jp > "$tmp_dir/antigravity-running.out"; then
+  fail "running Antigravity must require a manual quit"
+fi
+[[ "$(cat "$tmp_dir/antigravity-running.out")" == *"Antigravity 正在运行"* ]] ||
+  fail "Antigravity manual quit guidance missing"
 if sing-run chatgpt jp > "$tmp_dir/running.out"; then
   fail "running ChatGPT must require a manual quit"
 fi
@@ -105,6 +113,10 @@ sing-run chatgpt >/dev/null || fail "chatgpt dispatch failed"
 [[ "$(cat "$tmp_dir/selected-proxy")" == "http://127.0.0.1:7811" ]] || fail "wrong default proxy"
 sing-run t3 >/dev/null || fail "T3 dispatch failed"
 [[ "$(cat "$tmp_dir/selected-proxy")" == "http://127.0.0.1:7811" ]] || fail "wrong T3 default proxy"
+sing-run antigravity >/dev/null || fail "Antigravity dispatch failed"
+[[ "$(cat "$tmp_dir/selected-proxy")" == "http://127.0.0.1:7811" ]] || fail "wrong Antigravity default proxy"
+sing-run antigravity tw >/dev/null || fail "Antigravity explicit region dispatch failed"
+[[ "$(cat "$tmp_dir/selected-proxy")" == "http://127.0.0.1:7831" ]] || fail "wrong Antigravity explicit proxy"
 sing-run codex >/dev/null || fail "codex dispatch failed"
 [[ "$(cat "$tmp_dir/selected-proxy")" == "http://127.0.0.1:7831" ]] || fail "Codex default region changed"
 [[ ! -e "$tmp_dir/forbidden" ]] || fail "dispatch changed TUN"
