@@ -21,6 +21,18 @@ fi
 # ---------------------------------------------------------------------------
 source /app/sing-run.sh
 
+# Management commands keep their original arguments, even when a source code
+# matches a region or a startup region is set in the environment.
+case "${1:-}" in
+  ""|--reverse|--source|--node|--tun) ;;
+  *)
+    if [[ -z "${SING_RUN_REGIONS[$1]:-}" ]]; then
+      sing-run "$@"
+      exit $?
+    fi
+    ;;
+esac
+
 # ---------------------------------------------------------------------------
 # Parse arguments
 # ---------------------------------------------------------------------------
@@ -56,10 +68,10 @@ done
 [[ -n "${SING_RUN_NODE:-}" ]]   && node_arg="$SING_RUN_NODE"
 
 # ---------------------------------------------------------------------------
-# Non-region: delegate to sing-run function (sources, regions, update-nodes…)
+# No startup region specified: use sing-run's default region selection.
 # ---------------------------------------------------------------------------
 if [[ -z "$region" ]]; then
-  sing-run "$@"
+  sing-run
   exit $?
 fi
 

@@ -237,7 +237,7 @@ vim /path/to/sing-run/sources.sh
 # 格式: 显示名 | 短名 | 订阅URL
 SING_RUN_SOURCE_DEFS=(
   "MyProvider | mp | https://example.com/subscribe?token=YOUR_TOKEN"
-  "Another    | an | https://other.com/api/subscribe"
+  "Another    | an | https://example.net/api/subscribe"
 )
 
 # 节点名称过滤 (过滤非节点行)
@@ -308,7 +308,7 @@ sing-run restore                      # 恢复上次一起运行的区域、源�
 ```bash
 sing-run jp --nodes                   # 列出日本的所有节点（所有源）
 sing-run jp --check-nodes             # 真实代理检测所有源的日本节点
-sing-run jp --check-nodes --source edn # 检测指定源
+sing-run jp --check-nodes --source mp  # 检测指定源
 sing-run jp --node next               # 切换下一个节点
 sing-run jp --node prev               # 切换上一个节点
 sing-run jp --node 5                  # 切换到指定节点
@@ -328,7 +328,12 @@ sing-run update-nodes                 # 更新所有源的节点列表
 sing-run update-nodes mp              # 更新指定源
 sing-run update-nodes mp --url <URL>  # 从指定 URL 更新
 sing-run update-nodes mp --file <文件> # 从本地文件更新
+sing-run update-nodes mp --string <BASE64> # 从 Base64 订阅内容更新
 ```
+
+配置了订阅下载插件时，使用 `sing-run update-nodes <源>` 调用插件。插件需要登录时，
+按终端提示输入凭据。也可显式指定 `--url`、`--file` 或 `--string` 手动导入。
+批量更新会尝试每个源，任一源失败时返回非零退出状态。
 
 支持的输入格式：
 - **Clash YAML** - 包含 `proxies:` 的 YAML 配置（vmess / ss / vless）
@@ -866,6 +871,12 @@ _myplugin_help() {
 sing_hook pre_command  _myplugin_pre_command
 sing_hook help         _myplugin_help
 ```
+
+### 订阅下载插件
+
+插件可用 `sing_source_fetcher <源短名> <处理函数>` 为 `sources.sh` 中已配置的源注册默认下载方式。
+处理函数接收一个临时文件路径，把原始订阅保存到该路径，并以退出状态报告结果。
+sing-run 负责解析和保存节点。Docker 中可将本地插件挂载到 `/data/plugins/`。
 
 ### 可用钩子
 

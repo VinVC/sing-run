@@ -762,20 +762,16 @@ sing-run() {
       # Update source node subscription
       shift
       # Check for help flag first
-      if [[ "$1" == "-h" ]] || [[ "$1" == "--help" ]]; then
+      if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
         _sing_source_update_help
-      elif [[ -z "$1" ]]; then
-        # No source specified: update all (single source = just update it)
+      elif [[ $# -eq 0 || "$1" == "all" ]]; then
+        [[ $# -eq 0 ]] || shift
+        local s update_status=0
         for s in "${SING_RUN_SOURCE_ORDER[@]}"; do
-          _sing_source_update "$s"
+          _sing_source_update "$s" "$@" || update_status=1
           echo ""
         done
-      elif [[ "$1" == "all" ]]; then
-        shift
-        for s in "${SING_RUN_SOURCE_ORDER[@]}"; do
-          _sing_source_update "$s" "$@"
-          echo ""
-        done
+        return "$update_status"
       else
         _sing_source_update "$@"
       fi

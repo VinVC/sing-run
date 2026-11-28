@@ -39,7 +39,7 @@ SING_RUN_REGION_ORDER=(tw hk jp sg usa in kr uk de ca au fr ru tr ar ua)
 # Get all nodes for a region from a source's proxies file
 # Parameters: 
 #   $1 - region code (required)
-#   $2 - source name (required, e.g. "ednovas", "iku")
+#   $2 - source code (required, e.g. "mp")
 # Returns: Array of node info (name|type|server|port|uuid|password|cipher|alterId)
 _sing_region_get_nodes() {
   local region="$1"

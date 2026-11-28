@@ -8,6 +8,7 @@
 # API for plugins:
 #   sing_plugin <name> <description>     Register plugin
 #   sing_hook <hook_name> <func_name>    Register hook handler
+#   sing_source_fetcher <source> <func>  Register default subscription fetcher
 #
 # Available hooks:
 #   pre_command   First handler returning 0 consumes the command
@@ -22,6 +23,7 @@
 # =============================================================================
 
 typeset -gA _sing_plugin_registry=()
+typeset -gA _sing_source_fetchers=()
 
 typeset -ga _sing_hooks_pre_command=()
 typeset -ga _sing_hooks_post_config=()
@@ -49,6 +51,11 @@ fi
 sing_plugin() {
   local name=$1 desc=$2
   _sing_plugin_registry[$name]="$desc"
+}
+
+sing_source_fetcher() {
+  local source=$1 handler=$2
+  _sing_source_fetchers[$source]="$handler"
 }
 
 sing_hook() {

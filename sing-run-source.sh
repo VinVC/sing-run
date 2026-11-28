@@ -296,17 +296,18 @@ _sing_source_update_help() {
 
 示例:
   sing-run update-nodes                  # 更新所有配置的源
-  sing-run update-nodes iku              # 只更新 iku 源
-  sing-run update-nodes iku --url "https://example.com/sub"
-  sing-run update-nodes edn --file ~/nodes.txt
+  sing-run update-nodes mp               # 更新指定源
+  sing-run update-nodes mp --url "https://example.com/sub"
+  sing-run update-nodes mp --file ~/nodes.txt
 
 说明:
   此命令从订阅链接、本地文件或 base64 字符串获取节点信息，
   并转换为 sing-box 可用的格式保存到 proxies-<源>.yaml。
 
   若未指定更新方式，将按以下顺序查找:
-  1. 源配置中定义的订阅 URL
-  2. data/<源> 文件
+  1. 插件为该源注册的下载方式
+  2. 源配置中定义的订阅 URL 或 Base64 内容
+  3. data/<源> 文件
 
 EOF
 }
@@ -354,10 +355,13 @@ _sing_source_update() {
     esac
   done
   
-  # If no input type specified, use configured URL or string
+  # Explicit inputs take precedence over a plugin or the configured default.
   if [[ -z "$input_type" ]]; then
     local configured_url="${SING_RUN_SOURCE_UPDATE_URL[$source]}"
-    if [[ -n "$configured_url" ]]; then
+    if [[ -n "${_sing_source_fetchers[$source]:-}" ]]; then
+      input_type="plugin"
+      input_value="${_sing_source_fetchers[$source]}"
+    elif [[ -n "$configured_url" ]]; then
       # Distinguish actual URLs from raw base64 strings
       if [[ "$configured_url" == http://* || "$configured_url" == https://* ]]; then
         input_type="url"
@@ -391,6 +395,15 @@ _sing_source_update() {
   
   # Step 1: Get raw data
   case "$input_type" in
+    plugin)
+      temp_raw=$(mktemp "${TMPDIR:-/tmp}/sing-run-plugin-raw.XXXXXX") || return 1
+      temp_yaml=$(mktemp "${TMPDIR:-/tmp}/sing-run-plugin-yaml.XXXXXX") || { rm -f "$temp_raw"; return 1; }
+      if ! "$input_value" "$temp_raw"; then
+        rm -f "$temp_raw" "$temp_yaml"
+        return 1
+      fi
+      echo "已下载 $(wc -c < "$temp_raw" | tr -d ' ') 字节"
+      ;;
     url)
       echo "从 URL 下载..."
       curl -s -L "$input_value" -o "$temp_raw"
@@ -484,10 +497,17 @@ _sing_source_update() {
   
   # Step 4: Save to target file
   local target_dir=$(dirname "$target_file")
-  mkdir -p "$target_dir" 2>/dev/null
-  
-  mv "$temp_yaml" "$target_file"
-  rm -f "$temp_raw"
+  local staged_yaml=""
+  # Stage beside the destination so the final rename stays on one filesystem.
+  if ! mkdir -p "$target_dir" || [[ -d "$target_file" ]] ||
+      ! staged_yaml=$(mktemp "$target_dir/.sing-run-proxies.XXXXXX") ||
+      ! cp -p "$temp_yaml" "$staged_yaml" || ! mv "$staged_yaml" "$target_file"; then
+    echo "错误: 无法保存节点文件: $target_file" >&2
+    rm -f "$temp_raw" "$temp_yaml"
+    [[ -z "$staged_yaml" ]] || rm -f "$staged_yaml"
+    return 1
+  fi
+  rm -f "$temp_raw" "$temp_yaml"
   
   echo ""
   echo "已保存 $final_count 个节点到: $target_file"

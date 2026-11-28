@@ -23,7 +23,7 @@
 
 SING_RUN_SOURCE_DEFS=(
   "MyProvider | mp | https://example.com/subscribe?token=YOUR_TOKEN"
-  # "Another  | an | https://other.com/api/subscribe"
+  # "Another  | an | https://example.net/api/subscribe"
 )
 
 # =============================================================================

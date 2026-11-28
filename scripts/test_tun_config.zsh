@@ -49,14 +49,14 @@ SING_RUN_RULES_DIR="$tmp_dir/rules"
 SING_RUN_PROXY_RULES="$SING_RUN_RULES_DIR/proxy-domains.txt"
 SING_RUN_DIRECT_RULES="$SING_RUN_RULES_DIR/direct-domains.txt"
 mkdir -p "$SING_RUN_RULES_DIR"
-_sing_rules_add_proxy "*.OpenAI.com" >/dev/null
-_sing_rules_add_proxy "142.171.111.176/32" >/dev/null
-_sing_rules_add_direct ".foru56.com" >/dev/null
-_sing_rules_add_direct "120.27.155.114" >/dev/null
+_sing_rules_add_proxy "*.proxy.example.test" >/dev/null
+_sing_rules_add_proxy "192.0.2.27/32" >/dev/null
+_sing_rules_add_direct ".direct.example.test" >/dev/null
+_sing_rules_add_direct "198.51.100.27" >/dev/null
 
-node_line="test::::vmess::::shh.itea.la::::21870::::00000000-0000-0000-0000-000000000000::::password::::aes-256-gcm::::0"
+node_line="test::::vmess::::node.example.test::::21870::::00000000-0000-0000-0000-000000000000::::password::::aes-256-gcm::::0"
 config_file="$tmp_dir/config.json"
-export SING_RUN_TUN_CORP_DNS="172.16.1.100"
+export SING_RUN_TUN_CORP_DNS="203.0.113.53"
 
 if ! (
   _sing_system_resolve_ipv4() { echo "203.0.113.8"; }
@@ -70,7 +70,7 @@ fi
 if ! (
   _sing_system_resolve_ipv4() { return 1; }
   outbound=$(_sing_template_generate_outbound "$node_line")
-  [[ "$(printf '%s' "$outbound" | jq -r '.server')" == "shh.itea.la" ]]
+  [[ "$(printf '%s' "$outbound" | jq -r '.server')" == "node.example.test" ]]
 ); then
   echo "proxy node hostname was not preserved after bootstrap lookup failure" >&2
   exit 1
@@ -87,6 +87,7 @@ if ! (
   exit 1
 fi
 
+_sing_system_resolve_ipv4() { return 1; }
 if ! _sing_template_generate_config "" "utun99" "172.19.99.1/30" 7890 7891 "$node_line" "$tmp_dir" true > "$config_file"; then
   echo "failed to generate TUN config" >&2
   exit 1
@@ -121,7 +122,7 @@ assert "geoip-cn" in tun_inbound.get("route_exclude_address_set", []), "CN IPs m
 internal = next((s for s in config.get("dns", {}).get("servers", []) if s.get("tag") == "internal-dns"), None)
 assert internal is not None, "internal-dns server must exist"
 assert internal.get("type") == "udp", "TUN corp DNS must replace local internal-dns with udp"
-assert internal.get("server") == "172.16.1.100", "TUN corp DNS must use the discovered corp resolver"
+assert internal.get("server") == "203.0.113.53", "TUN corp DNS must use the discovered corp resolver"
 
 direct = next((o for o in config.get("outbounds", []) if o.get("tag") == "direct"), None)
 assert direct is not None, "direct outbound must exist"
@@ -149,35 +150,35 @@ assert any(rule.get("rule_set") == "claude" and rule.get("server") == "proxy-fak
 assert any(rule.get("rule_set") == "claude" and rule.get("outbound") == "proxy" for rule in routes), "Claude routes must use proxy"
 
 custom_proxy_route = next(
-    (rule for rule in routes if rule.get("outbound") == "proxy" and "openai.com" in rule.get("domain", [])),
+    (rule for rule in routes if rule.get("outbound") == "proxy" and "proxy.example.test" in rule.get("domain", [])),
     None,
 )
 assert custom_proxy_route is not None, "custom proxy domain must produce an exact domain matcher"
-assert ".openai.com" in custom_proxy_route.get("domain_suffix", []), "custom proxy domain must match subdomains"
-assert not any("openai.com" == suffix for suffix in custom_proxy_route.get("domain_suffix", [])), "custom suffix matcher must be explicit"
+assert ".proxy.example.test" in custom_proxy_route.get("domain_suffix", []), "custom proxy domain must match subdomains"
+assert not any("proxy.example.test" == suffix for suffix in custom_proxy_route.get("domain_suffix", [])), "custom suffix matcher must be explicit"
 
 custom_direct_route = next(
-    (rule for rule in routes if rule.get("outbound") == "direct" and "foru56.com" in rule.get("domain", [])),
+    (rule for rule in routes if rule.get("outbound") == "direct" and "direct.example.test" in rule.get("domain", [])),
     None,
 )
 assert custom_direct_route is not None, "custom direct domain must produce an exact domain matcher"
-assert ".foru56.com" in custom_direct_route.get("domain_suffix", []), "custom direct domain must match subdomains"
+assert ".direct.example.test" in custom_direct_route.get("domain_suffix", []), "custom direct domain must match subdomains"
 
 assert any(
-    rule.get("outbound") == "proxy" and "142.171.111.176/32" in rule.get("ip_cidr", [])
+    rule.get("outbound") == "proxy" and "192.0.2.27/32" in rule.get("ip_cidr", [])
     for rule in routes
 ), "custom proxy CIDR must remain an IP route"
 assert any(
-    rule.get("outbound") == "direct" and "120.27.155.114/32" in rule.get("ip_cidr", [])
+    rule.get("outbound") == "direct" and "198.51.100.27/32" in rule.get("ip_cidr", [])
     for rule in routes
 ), "custom direct bare IP must be normalized to /32"
 
 assert any(
-    rule.get("server") == "proxy-fakeip" and "openai.com" in rule.get("domain", []) and ".openai.com" in rule.get("domain_suffix", [])
+    rule.get("server") == "proxy-fakeip" and "proxy.example.test" in rule.get("domain", []) and ".proxy.example.test" in rule.get("domain_suffix", [])
     for rule in dns_rules
 ), "custom proxy DNS must use fakeip with exact and subdomain matchers"
 assert any(
-    rule.get("server") == "internal-dns" and "foru56.com" in rule.get("domain", []) and ".foru56.com" in rule.get("domain_suffix", [])
+    rule.get("server") == "internal-dns" and "direct.example.test" in rule.get("domain", []) and ".direct.example.test" in rule.get("domain_suffix", [])
     for rule in dns_rules
 ), "custom direct DNS must use internal DNS with exact and subdomain matchers"
 PY

@@ -71,9 +71,9 @@ fi
 echo "vless support regression test passed"
 
 # Region loader must preserve Reality opts through "::::" node lines (base64 field 9).
-SING_RUN_SOURCE_FILES[edn]="$yaml_file"
-region_line=$(_sing_region_get_nodes jp edn | head -n 1)
-[[ -n "$region_line" ]] || { echo "region loader returned no jp/edn vless nodes" >&2; exit 1; }
+SING_RUN_SOURCE_FILES[fixture]="$yaml_file"
+region_line=$(_sing_region_get_nodes jp fixture | head -n 1)
+[[ -n "$region_line" ]] || { echo "region loader returned no jp fixture vless nodes" >&2; exit 1; }
 region_outbound=$(_sing_template_generate_outbound "$region_line")
 if ! printf '%s' "$region_outbound" | jq -e '
   .type == "vless"
@@ -101,8 +101,8 @@ PYTHONIOENCODING=utf-8 python3 "$parser" "$numeric_raw" "$numeric_yaml" \
 numeric_sid_kind=$(yq e -o=json '.proxies[0]."reality-opts"."short-id"' "$numeric_yaml" | jq -r 'type')
 [[ "$numeric_sid_kind" == "string" ]] || { echo "short-id must stay a string, got $numeric_sid_kind" >&2; exit 1; }
 
-SING_RUN_SOURCE_FILES[edn]="$numeric_yaml"
-numeric_line=$(_sing_region_get_nodes usa edn | head -n 1)
+SING_RUN_SOURCE_FILES[fixture]="$numeric_yaml"
+numeric_line=$(_sing_region_get_nodes usa fixture | head -n 1)
 [[ -n "$numeric_line" ]] || { echo "region loader returned no usa vless node" >&2; exit 1; }
 numeric_outbound=$(_sing_template_generate_outbound "$numeric_line")
 if ! printf '%s' "$numeric_outbound" | jq -e '
