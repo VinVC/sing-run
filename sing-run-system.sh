@@ -49,7 +49,7 @@ _sing_system_is_private_ipv4() {
 }
 
 # Return the private resolver supplied by the current corporate network.
-_sing_system_tun_corp_dns() {
+_sing_system_corp_dns() {
   if [[ -n "${SING_RUN_TUN_CORP_DNS:-}" ]]; then
     echo "${SING_RUN_TUN_CORP_DNS%% *}"
     return 0
@@ -65,12 +65,12 @@ _sing_system_tun_corp_dns() {
   return 1
 }
 
-# Avoid local-resolver recursion in TUN mode by making the corporate resolver
-# explicit inside sing-box. The host's configured DNS servers remain untouched.
-_sing_system_tun_apply_corp_dns() {
+# Use the corporate resolver explicitly for direct traffic, including when
+# a separate TUN instance is handling the system resolver's traffic.
+_sing_system_apply_corp_dns() {
   local config="$1"
   local corp_dns
-  corp_dns=$(_sing_system_tun_corp_dns) || true
+  corp_dns=$(_sing_system_corp_dns) || true
   [[ -z "$corp_dns" ]] && { printf '%s' "$config"; return 0; }
 
   printf '%s' "$config" | jq --arg server "$corp_dns" '

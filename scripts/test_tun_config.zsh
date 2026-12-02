@@ -190,4 +190,39 @@ if ! sing-box check -c "$config_file" >/dev/null; then
   echo "sing-box check failed" >&2
   exit 1
 fi
-echo "tun config regression test passed"
+
+# Generate each mode with a discovered resolver and with native DNS fallback.
+unset SING_RUN_TUN_CORP_DNS
+_sing_system_get_all_dns() {
+  printf '%s\n' '203.0.113.53'
+  if [[ -n "$private_resolver" ]]; then
+    printf '%s\n' "$private_resolver"
+  fi
+}
+
+for mode in proxy reverse tun; do
+  auto_route=false
+  SING_RUN_REVERSE=false
+  default_resolver=proxy-dns
+  case "$mode" in
+    reverse) SING_RUN_REVERSE=true; default_resolver=direct-dns ;;
+    tun) auto_route=true ;;
+  esac
+  for private_resolver in 192.168.10.53 ""; do
+    if ! _sing_template_generate_config "" "utun99" "172.19.99.1/30" 7890 7891 \
+          "$node_line" "$tmp_dir" "$auto_route" > "$config_file" ||
+       ! jq -e --arg resolver "$private_resolver" --arg default "$default_resolver" '
+         [.dns.servers[] | select(.tag == "internal-dns")] ==
+           (if $resolver == "" then [{type: "local", tag: "internal-dns"}]
+            else [{type: "udp", tag: "internal-dns", server: $resolver}] end)
+         and any(.outbounds[]; .tag == "direct" and .domain_resolver == "internal-dns")
+         and any(.outbounds[]; .tag == "proxy" and .domain_resolver == "direct-dns")
+         and .route.default_domain_resolver == $default
+       ' "$config_file" >/dev/null ||
+       ! sing-box check -c "$config_file" >/dev/null; then
+      echo "DNS config regression in $mode mode (private resolver: ${private_resolver:-none})" >&2
+      exit 1
+    fi
+  done
+done
+echo "proxy, reverse proxy, and TUN DNS config regression tests passed"

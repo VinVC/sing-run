@@ -592,9 +592,9 @@ _sing_template_generate_config() {
     return 1
   fi
 
-  if [[ "$auto_route" == "true" ]] && type _sing_system_tun_apply_corp_dns >/dev/null 2>&1; then
+  if type _sing_system_apply_corp_dns >/dev/null 2>&1; then
     local applied
-    applied=$(_sing_system_tun_apply_corp_dns "$result")
+    applied=$(_sing_system_apply_corp_dns "$result")
     if [[ -n "$applied" ]] && printf '%s' "$applied" | jq . >/dev/null 2>&1; then
       result="$applied"
     fi
