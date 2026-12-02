@@ -314,7 +314,7 @@ sing-run jp --node prev               # 切换上一个节点
 sing-run jp --node 5                  # 切换到指定节点
 ```
 
-`--check-nodes` 会为每个节点临时启动普通代理模式的 sing-box，并通过该节点访问测试 URL；默认检测所有源、并发数为 4，也可用 `--source` 限定单个源。它不会修改当前节点、源或正在运行的实例。
+`--check-nodes` 会为每个节点临时启动独立的 SOCKS 代理，并通过该节点访问测试 URL。默认检测所有源，首轮并发数为 4，可用 `--source` 限定单个源。首轮网络请求失败后会串行复测原地址。默认使用 Google，复测仍失败时用 Cloudflare 交叉验证，仅备用地址通过会显示 `PARTIAL`。使用 `--url` 时只检测该地址。
 检测结果会缓存到本机 `~/.sing-run/node-checks/`，供 `sing-run <区域> --nodes` 显示上次状态；缓存不保存节点服务器、端口、UUID、密码或订阅 URL。
 
 > 切换节点/源时会自动保持 TUN 模式，无需重新指定 `--tun`。
@@ -535,7 +535,7 @@ curl -x http://127.0.0.1:7811 https://www.google.com
   0     OK      0.442604s   日本1                                   HTTP 204
   1     FAIL    -           日本2                                   curl 超时
 
-结果: 1 个可用，1 个失败
+结果: 1 个主地址可用，0 个仅备用地址可用，1 个失败
 切换节点: sing-run jp --node <编号>
 ```
 

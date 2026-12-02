@@ -235,7 +235,7 @@ _sing_run_handle_region() {
   local source_arg=""
   local node_arg=""
   local auto_route_arg=""
-  local check_url="https://www.google.com/generate_204"
+  local check_url=""
   local check_timeout=8
   local check_limit=0
   local check_concurrency=4
