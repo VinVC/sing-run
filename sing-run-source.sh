@@ -241,6 +241,37 @@ _sing_source_list() {
         fi
       fi
       
+      # Look up cached CN-flagged ("送中") indices for this (source, region) if available
+      local check_cache_file="$SING_RUN_DIR/node-checks/$source/$region_code.json"
+      local -A cn_indices=()
+      local cn_total=0
+      if [[ -f "$check_cache_file" ]]; then
+        local cn_idx_line
+        while IFS= read -r cn_idx_line; do
+          if [[ -n "$cn_idx_line" ]]; then
+            cn_indices[$cn_idx_line]=1
+            ((cn_total++))
+          fi
+        done < <(
+          CHECK_CACHE="$check_cache_file" REGION_NODES="${(F)region_nodes}" python3 - <<'PY' 2>/dev/null
+import hashlib, json, os, sys
+try:
+    data = json.loads(open(os.environ["CHECK_CACHE"], encoding="utf-8").read())
+except Exception:
+    sys.exit(0)
+nodes = data.get("nodes") or {}
+names = [line for line in os.environ.get("REGION_NODES", "").splitlines() if line]
+for idx, nm in enumerate(names):
+    entry = nodes.get(str(idx))
+    if not entry:
+        continue
+    h = hashlib.sha256(nm.encode("utf-8")).hexdigest()
+    if entry.get("name_hash") == h and str(entry.get("google_country") or "").upper() == "CN":
+        print(idx)
+PY
+        )
+      fi
+
       # Build compact node list (show up to 5, then +N)
       local node_list="" max_show=5
       idx=0
@@ -260,8 +291,14 @@ _sing_source_list() {
         else
           node_list+="$name"
         fi
+        if [[ -n "${cn_indices[$idx]:-}" ]]; then
+          node_list+=" \033[31m[送中]\033[0m"
+        fi
         ((idx++))
       done
+      if (( cn_total > 0 && ${#region_nodes[@]} > max_show )); then
+        node_list+=" \033[31m(送中 ${cn_total}/${#region_nodes[@]})\033[0m"
+      fi
       
       # Region name with code: "台湾 tw"
       local region_label="${region_name} \033[2m${region_code}\033[0m"

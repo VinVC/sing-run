@@ -39,6 +39,7 @@ _sing_node_check_save_result() {
   local probe_status="$5"
   local latency="$6"
   local reason="$7"
+  local google_country="${8:-}"
   local checked_at
   checked_at=$(date "+%Y-%m-%d %H:%M:%S %z")
 
@@ -54,6 +55,7 @@ _sing_node_check_save_result() {
   PROBE_STATUS="$probe_status" \
   LATENCY="$latency" \
   REASON="$reason" \
+  GOOGLE_COUNTRY="$google_country" \
   CHECKED_AT="$checked_at" \
   python3 - <<'PY'
 import json
@@ -74,13 +76,17 @@ data["source"] = os.environ["SOURCE"]
 data["region"] = os.environ["REGION"]
 data["updated_at"] = os.environ["CHECKED_AT"]
 nodes = data.setdefault("nodes", {})
-nodes[os.environ["NODE_INDEX"]] = {
+entry = {
     "name_hash": os.environ["NODE_HASH"],
     "status": os.environ["PROBE_STATUS"],
     "latency": os.environ["LATENCY"],
     "result": os.environ["REASON"],
     "checked_at": os.environ["CHECKED_AT"],
 }
+google_country = os.environ.get("GOOGLE_COUNTRY", "").strip().upper()
+if google_country:
+    entry["google_country"] = google_country
+nodes[os.environ["NODE_INDEX"]] = entry
 
 path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 PY
@@ -120,9 +126,70 @@ except Exception:
     pass
 
 status = node.get("status", "-")
-latency = node.get("latency", "-")
-print(f"{status} {latency} {display_time}")
+latency = str(node.get("latency", "-"))
+if latency.endswith("s") and not latency.endswith("ms"):
+    try:
+        ms = max(1, int(float(latency[:-1]) * 1000 + 0.5))
+        latency = f"{ms}ms"
+    except ValueError:
+        pass
+
+google_country = str(node.get("google_country") or "").strip().upper()
+geo_tag = ""
+if google_country == "CN":
+    geo_tag = " \033[31m[CN 送中]\033[0m"
+elif google_country:
+    geo_tag = f" \033[36m[{google_country}]\033[0m"
+
+if status in ("OK", "PARTIAL"):
+    print(f"\033[32m✓\033[0m {latency}{geo_tag} \033[2m{display_time}\033[0m")
+elif status == "FAIL":
+    print(f"\033[31m✗\033[0m \033[2m{display_time}\033[0m")
+else:
+    print(f"{status} {latency}{geo_tag} {display_time}")
 PY
+}
+
+_sing_node_check_format_latency() {
+  LC_ALL=C awk '{
+    sub(/s$/, "", $1)
+    ms = int(($1 + 0) * 1000 + 0.5)
+    if (ms < 1) ms = 1
+    printf "%dms", ms
+  }' <<< "$1"
+}
+
+_sing_node_check_detect_google_country() {
+  local socks_port="$1"
+  local timeout="$2"
+  local geo_timeout=$(( timeout < 5 ? timeout : 5 ))
+  local headers country body
+
+  headers=$(LC_ALL=C curl --disable --noproxy '' -sI \
+    --connect-timeout "$geo_timeout" \
+    --max-time "$geo_timeout" \
+    -x "socks5h://127.0.0.1:$socks_port" \
+    --url "https://clientservices.googleapis.com/chrome-variations/seed" 2>/dev/null) || headers=""
+
+  country=$(printf '%s\n' "$headers" | awk '
+    tolower($1) == "x-country:" {
+      gsub(/\r/, "", $2)
+      print toupper($2)
+      exit
+    }
+  ')
+
+  if [[ ! "$country" =~ ^[A-Z]{2}$ ]]; then
+    body=$(LC_ALL=C curl --disable --noproxy '' -s \
+      --connect-timeout "$geo_timeout" \
+      --max-time "$geo_timeout" \
+      --max-filesize 8192 \
+      -x "socks5h://127.0.0.1:$socks_port" \
+      --url "https://www.youtube.com/sw.js_data" 2>/dev/null) || body=""
+    country=$(printf '%s' "$body" | sed -nE 's/.*\[\[\["[^"]+","([A-Z]{2})".*/\1/p' | head -n 1)
+  fi
+
+  [[ "$country" =~ ^[A-Z]{2}$ ]] && print -r -- "$country"
 }
 
 _sing_node_check_probe() (
@@ -174,7 +241,7 @@ _sing_node_check_probe() (
   fi
 
   local curl_output http_code time_total
-  if ! curl_output=$(curl --disable --noproxy '' -sS -o /dev/null \
+  if ! curl_output=$(LC_ALL=C curl --disable --noproxy '' -sS -o /dev/null \
     -w "%{http_code} %{time_total}" \
     --connect-timeout "$timeout" \
     --max-time "$timeout" \
@@ -188,30 +255,40 @@ _sing_node_check_probe() (
 
   read -r http_code time_total <<< "$curl_output"
   if [[ "$http_code" == 2* || "$http_code" == 3* ]]; then
-    echo "OK|${time_total}s|HTTP $http_code"
+    local google_country=""
+    if [[ "$test_url" == "https://www.google.com/generate_204" ]]; then
+      google_country=$(_sing_node_check_detect_google_country "$socks_port" "$timeout")
+    fi
+    if [[ -n "$google_country" ]]; then
+      echo "OK|$(_sing_node_check_format_latency "$time_total")|HTTP $http_code|$google_country"
+    else
+      echo "OK|$(_sing_node_check_format_latency "$time_total")|HTTP $http_code"
+    fi
     return 0
   fi
-  echo "FAIL|${time_total}s|HTTP $http_code"
+  echo "FAIL|-|HTTP $http_code"
   return 1
 )
 
-# Repeat failed requests after the parallel batch, then distinguish a default
-# endpoint failure from a proxy that also fails against an independent site.
-_sing_node_check_retest() {
-  local result="$1" node="$2" test_url="$3" timeout="$4" fallback_url="$5"
-  local retry alt
-  case "$result" in
-    FAIL\|*\|curl:*|FAIL\|*\|HTTP\ 429|FAIL\|*\|HTTP\ 5[0-9][0-9]) ;;
-    *) print -r -- "$result"; return ;;
+_sing_node_check_needs_retest() {
+  case "$1" in
+    FAIL\|*\|curl:*|FAIL\|*\|HTTP\ 429|FAIL\|*\|HTTP\ 5[0-9][0-9]) return 0 ;;
+    *) return 1 ;;
   esac
+}
+
+# Repeat transient failures serially after a concurrent batch to avoid false negatives.
+_sing_node_check_retest() {
+  local result="$1" node="$2" test_url="$3" timeout="$4"
+  if ! _sing_node_check_needs_retest "$result"; then
+    print -r -- "$result"
+    return
+  fi
+  local retry
   if retry=$(_sing_node_check_probe "$node" "$test_url" "$timeout"); then
-    print -r -- "$retry（首轮失败，串行复测通过）"
-  elif [[ -z "$fallback_url" ]]; then
     print -r -- "$retry"
-  elif alt=$(_sing_node_check_probe "$node" "$fallback_url" "$timeout"); then
-    print -r -- "PARTIAL|${alt#*|}（仅备用地址通过）"
   else
-    print -r -- "$retry（备用地址也未通过）"
+    print -r -- "${retry:-$result}"
   fi
 }
 
@@ -222,33 +299,18 @@ _sing_node_check_help() {
 
 选项:
   --source <源>       只检测指定源，默认检测所有源
-  --url <URL>         只测试指定 URL，默认使用 Google，必要时验证 Cloudflare
+  --url <URL>         指定测速 URL，默认 https://www.google.com/generate_204（默认同时识别 Google 地区/送中）
   --timeout <秒>      单次测试请求超时，默认 8
   --limit <数量>      只检测前 N 个节点，默认检测全部
   --concurrency <数>  并发检测数量，默认 4
 EOF
 }
 
-_sing_node_check_run_source() {
-  setopt local_options no_monitor no_notify
+_sing_node_check_validate_args() {
+  local region="$1" timeout="$2" limit="$3" concurrency="$4"
 
-  local region="$1"
-  local source="$2"
-  local test_url="$3"
-  local timeout="$4"
-  local limit="$5"
-  local concurrency="${6:-4}"
-  local fallback_url="${7:-}"
-  local region_name="${SING_RUN_REGIONS[$region]}"
-
-  if [[ -z "$region_name" ]]; then
-    echo "错误: 未知的地区代码 '$region'"
-    return 1
-  fi
-
-  if ! _sing_source_is_valid "$source"; then
-    echo "错误: 未知的源 '$source'" >&2
-    echo "可用的源: ${(j:, :)SING_RUN_SOURCE_ORDER}" >&2
+  if [[ -z "${SING_RUN_REGIONS[$region]:-}" ]]; then
+    echo "错误: 未知的地区代码 '$region'" >&2
     return 1
   fi
 
@@ -266,38 +328,87 @@ _sing_node_check_run_source() {
     echo "错误: --concurrency 必须是正整数" >&2
     return 1
   fi
+}
 
-  local node_data
-  node_data=$(_sing_region_get_nodes "$region" "$source")
-  if [[ $? -ne 0 ]] || [[ -z "$node_data" ]]; then
-    echo "错误: 无法获取 $region_name ($region) 的节点信息" >&2
+_sing_node_check_run_source() {
+  setopt local_options local_traps no_monitor no_notify
+
+  local region="$1"
+  local source="$2"
+  local test_url="${3:-https://www.google.com/generate_204}"
+  local timeout="${4:-8}"
+  local limit="${5:-0}"
+  local concurrency="${6:-4}"
+  local node_data="${7:-}"
+
+  _sing_node_check_validate_args "$region" "$timeout" "$limit" "$concurrency" || return 1
+  local region_name="${SING_RUN_REGIONS[$region]}"
+
+  if ! _sing_source_is_valid "$source"; then
+    echo "错误: 未知的源 '$source'" >&2
+    echo "可用的源: ${(j:, :)SING_RUN_SOURCE_ORDER}" >&2
     return 1
   fi
 
-  local nodes=()
+  if [[ -z "$node_data" ]]; then
+    node_data=$(_sing_region_get_nodes "$region" "$source")
+    if [[ $? -ne 0 ]] || [[ -z "$node_data" ]]; then
+      echo "错误: 无法获取 $region_name ($region) 的节点信息" >&2
+      return 1
+    fi
+  fi
+
+  local -a nodes=()
   local line
   while IFS= read -r line; do
     [[ -n "$line" ]] && nodes+=("$line")
   done <<< "$node_data"
 
+  local active_source="" active_node_idx=-1 is_running=0
+  if typeset -f _sing_instance_is_running >/dev/null 2>&1 && _sing_instance_is_running "$region"; then
+    is_running=1
+    active_source=$(_sing_source_get_instance "$region")
+    active_node_idx=$(_sing_instance_get_node "$region")
+  fi
+
+  local source_name source_color="33" active_tag="" count_label
+  source_name=$(_sing_source_get_name "$source")
+  if typeset -f _sing_source_get_color >/dev/null 2>&1; then
+    source_color=$(_sing_source_get_color "$source")
+  fi
+  if [[ $is_running -eq 1 && "$source" == "$active_source" ]]; then
+    active_tag=" \033[32m[当前]\033[0m"
+  fi
+
+  local total_nodes=${#nodes[@]}
+  local target_count=$total_nodes
+  if [[ "$limit" -gt 0 && "$limit" -lt "$total_nodes" ]]; then
+    target_count=$limit
+    count_label="${target_count}/${total_nodes} 个节点"
+  else
+    count_label="${total_nodes} 个节点"
+  fi
+
   echo ""
-  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  echo "                  $region_name ($region) 节点可用性检测"
-  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  echo "源: $(_sing_source_get_name "$source") ($source)"
-  echo "测试 URL: $test_url"
-  [[ -z "$fallback_url" ]] || echo "备用 URL: $fallback_url"
-  echo "超时: ${timeout}s"
-  echo "并发: $concurrency"
+  echo -e "  \033[${source_color}m${source_name} (${source})\033[0m · ${count_label}${active_tag}"
   echo ""
-  printf "  %-4s  %-6s  %-10s  %-40s  %s\n" "#" "状态" "耗时" "节点" "结果"
-  printf "  %-4s  %-6s  %-10s  %-40s  %s\n" "──" "────" "────────" "────────────────────────────────────────" "────"
 
   local result_dir
   result_dir=$(mktemp -d) || return 1
-  local idx=0 ok_count=0 partial_count=0 fail_count=0 checked=0 running=0
-  local -a batch_pids=()
-  local node_name result probe_status latency reason rest result_file pid
+  local idx=0 ok_count=0 cn_count=0 fail_count=0 checked=0 running=0 is_tty=0
+  [[ -t 1 ]] && is_tty=1
+  local -a batch_pids=() batch_indices=()
+  local node_name result probe_status latency reason google_country rest result_file pid batch_idx marker
+
+  trap '
+    [[ $is_tty -eq 1 ]] && printf "\r\033[K"
+    for pid in "${batch_pids[@]}"; do
+      kill "$pid" 2>/dev/null
+      wait "$pid" 2>/dev/null
+    done
+    rm -rf "$result_dir"
+    return 130
+  ' INT TERM
 
   while [[ $idx -lt ${#nodes[@]} ]]; do
     if [[ "$limit" -gt 0 && "$checked" -ge "$limit" ]]; then
@@ -310,80 +421,168 @@ _sing_node_check_run_source() {
       _sing_node_check_probe "$line" "$test_url" "$timeout" > "$result_file"
     ) &
 
+    batch_indices+=("$idx")
     batch_pids+=("$!")
     ((running++))
     ((checked++))
     ((idx++))
 
     if [[ $running -ge $concurrency || $idx -ge ${#nodes[@]} || ( "$limit" -gt 0 && "$checked" -ge "$limit" ) ]]; then
+      [[ $is_tty -eq 1 ]] && printf "\r\033[K    \033[2m⏳ 检测中 (%d/%d)...\033[0m" "$checked" "$target_count"
       for pid in "${batch_pids[@]}"; do
         wait "$pid" 2>/dev/null
       done
 
+      for batch_idx in "${batch_indices[@]}"; do
+        line="${nodes[$((batch_idx + 1))]}"
+        node_name="${line%%::::*}"
+        result=$(cat "$result_dir/$batch_idx.result" 2>/dev/null)
+        [[ -z "$result" ]] && result="FAIL|-|检测进程无输出"
+        if (( ${#batch_indices[@]} > 1 )) && _sing_node_check_needs_retest "$result"; then
+          [[ $is_tty -eq 1 ]] && printf "\r\033[K    \033[2m⏳ 检测节点 #%d...\033[0m" "$batch_idx"
+          result=$(_sing_node_check_retest "$result" "$line" "$test_url" "$timeout")
+        fi
+
+        probe_status="${result%%|*}"
+        rest="${result#*|}"
+        latency="${rest%%|*}"
+        rest="${rest#*|}"
+        if [[ "$rest" == *\|* ]]; then
+          reason="${rest%%|*}"
+          google_country="${rest#*|}"
+        else
+          reason="$rest"
+          google_country=""
+        fi
+
+        marker="  "
+        if [[ $is_running -eq 1 && "$source" == "$active_source" && $batch_idx -eq $active_node_idx ]]; then
+          marker="\033[32m→\033[0m "
+        fi
+
+        _sing_node_check_save_result "$source" "$region" "$batch_idx" "$node_name" "$probe_status" "$latency" "$reason" "$google_country"
+        [[ $is_tty -eq 1 ]] && printf "\r\033[K"
+        if [[ "$probe_status" == "OK" ]]; then
+          ((ok_count++))
+          if [[ "$google_country" == "CN" ]]; then
+            ((cn_count++))
+            printf "  ${marker}\033[2m%2d\033[0m  \033[32m✓\033[0m  %-7s  \033[31m[CN 送中]\033[0m  %s\n" "$batch_idx" "$latency" "$node_name"
+          elif [[ -n "$google_country" ]]; then
+            printf "  ${marker}\033[2m%2d\033[0m  \033[32m✓\033[0m  %-7s  \033[36m[%-2s]\033[0m       %s\n" "$batch_idx" "$latency" "$google_country" "$node_name"
+          else
+            printf "  ${marker}\033[2m%2d\033[0m  \033[32m✓\033[0m  %-7s  %s\n" "$batch_idx" "$latency" "$node_name"
+          fi
+        else
+          ((fail_count++))
+          printf "  ${marker}\033[2m%2d\033[0m  \033[31m✗\033[0m  \033[2m%-7s\033[0m  %s\n" "$batch_idx" "-" "$node_name"
+        fi
+      done
+
+      batch_indices=()
       batch_pids=()
       running=0
     fi
   done
 
-  echo "首轮结束，串行复测网络请求失败的节点。"
-  for ((idx=0; idx<checked; idx++)); do
-    line="${nodes[$((idx + 1))]}"
-    node_name="${line%%::::*}"
-    result=$(cat "$result_dir/$idx.result" 2>/dev/null)
-    [[ -z "$result" ]] && result="FAIL|-|检测进程无输出"
-    result=$(_sing_node_check_retest "$result" "$line" "$test_url" "$timeout" "$fallback_url")
-
-    probe_status="${result%%|*}"
-    rest="${result#*|}"
-    latency="${rest%%|*}"
-    reason="${rest#*|}"
-
-    case "$probe_status" in
-      OK) ((ok_count++)) ;;
-      PARTIAL) ((partial_count++)) ;;
-      *) ((fail_count++)) ;;
-    esac
-    _sing_node_check_save_result "$source" "$region" "$idx" "$node_name" "$probe_status" "$latency" "$reason"
-    printf "  %-4d  %-7s  %-10s  %-40s  %s\n" "$idx" "$probe_status" "$latency" "$node_name" "$reason"
-  done
-
   rm -rf "$result_dir"
+  typeset -gi _sing_node_check_last_ok=$ok_count
+  typeset -gi _sing_node_check_last_cn=$cn_count
+  typeset -gi _sing_node_check_last_checked=$checked
 
-  echo ""
-  echo "结果: $ok_count 个主地址可用，$partial_count 个仅备用地址可用，$fail_count 个失败"
-  echo "切换节点: sing-run $region --node <编号>"
-  echo ""
-
-  (( ok_count + partial_count > 0 ))
+  (( ok_count > 0 ))
 }
 
 _sing_node_check_run() {
   local region="$1"
   local source="${2:-}"
   local test_url="${3:-}"
-  local fallback_url=""
-  if [[ -z "$test_url" ]]; then
-    test_url="https://www.google.com/generate_204"
-    fallback_url="https://www.cloudflare.com/cdn-cgi/trace"
-  fi
+  [[ -z "$test_url" ]] && test_url="https://www.google.com/generate_204"
   local timeout="${4:-8}"
   local limit="${5:-0}"
   local concurrency="${6:-4}"
-  local success=0
-  local checked=0
-  local src
+
+  _sing_node_check_validate_args "$region" "$timeout" "$limit" "$concurrency" || return 1
+  local region_name="${SING_RUN_REGIONS[$region]}"
+
+  local -a target_sources=()
+  local -A source_nodes=()
+  local src node_data existing_files=0
 
   if [[ -n "$source" ]]; then
-    _sing_node_check_run_source "$region" "$source" "$test_url" "$timeout" "$limit" "$concurrency" "$fallback_url"
-    return $?
+    if ! _sing_source_is_valid "$source"; then
+      echo "错误: 未知的源 '$source'" >&2
+      echo "可用的源: ${(j:, :)SING_RUN_SOURCE_ORDER}" >&2
+      return 1
+    fi
+    if ! _sing_source_file_exists "$source"; then
+      local file
+      file=$(_sing_source_get_file "$source" 2>/dev/null)
+      echo "错误: 源文件不存在: ${file:-未知}" >&2
+      echo "请先运行 'sing-run update-nodes $source' 更新节点数据" >&2
+      return 1
+    fi
+    node_data=$(_sing_region_get_nodes "$region" "$source")
+    if [[ $? -ne 0 || -z "$node_data" ]]; then
+      echo "错误: $(_sing_source_get_name "$source") ($source) 没有 $region_name ($region) 节点" >&2
+      return 1
+    fi
+    target_sources+=("$source")
+    source_nodes[$source]="$node_data"
+  else
+    for src in "${SING_RUN_SOURCE_ORDER[@]}"; do
+      if _sing_source_file_exists "$src"; then
+        ((existing_files++))
+        node_data=$(_sing_region_get_nodes "$region" "$src" 2>/dev/null)
+        if [[ -n "$node_data" ]]; then
+          target_sources+=("$src")
+          source_nodes[$src]="$node_data"
+        fi
+      fi
+    done
+    if [[ $existing_files -eq 0 ]]; then
+      echo "错误: 未找到任何源节点文件，请先运行: sing-run update-nodes" >&2
+      return 1
+    fi
+    if [[ ${#target_sources[@]} -eq 0 ]]; then
+      echo "错误: 未找到 $region_name ($region) 节点" >&2
+      return 1
+    fi
   fi
 
-  for src in "${SING_RUN_SOURCE_ORDER[@]}"; do
-    if _sing_source_file_exists "$src"; then
-      ((checked++))
-      _sing_node_check_run_source "$region" "$src" "$test_url" "$timeout" "$limit" "$concurrency" "$fallback_url" && success=1
-    fi
+  echo ""
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo "                      $region_name ($region) 节点检测"
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+
+  local total_ok=0 total_cn=0 total_checked=0 rc=0
+  local -a source_stats=()
+
+  for src in "${target_sources[@]}"; do
+    _sing_node_check_run_source "$region" "$src" "$test_url" "$timeout" "$limit" "$concurrency" "${source_nodes[$src]}"
+    rc=$?
+    (( rc >= 128 )) && return $rc
+    ((total_ok += _sing_node_check_last_ok))
+    ((total_cn += _sing_node_check_last_cn))
+    ((total_checked += _sing_node_check_last_checked))
+    source_stats+=("${src} ${_sing_node_check_last_ok}/${_sing_node_check_last_checked}")
   done
 
-  [[ $checked -gt 0 && $success -eq 1 ]]
+  local cn_suffix=""
+  if (( total_cn > 0 )); then
+    cn_suffix=" · \033[31m送中 ${total_cn}\033[0m"
+  fi
+
+  echo ""
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  if (( ${#target_sources[@]} > 1 )); then
+    echo -e "  可用 ${total_ok}/${total_checked}${cn_suffix} (${(j: · :)source_stats})"
+    echo "  切换节点: sing-run $region --source <源> --node <编号>"
+  else
+    echo -e "  可用 ${total_ok}/${total_checked}${cn_suffix}"
+    echo "  切换节点: sing-run $region --source ${target_sources[1]} --node <编号>"
+  fi
+  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+  echo ""
+
+  (( total_ok > 0 ))
 }

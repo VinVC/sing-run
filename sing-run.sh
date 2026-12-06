@@ -118,7 +118,7 @@ _sing_run_show_help() {
   sing-run jp --node prev           # 日本切换上一个节点
   sing-run jp --node 5              # 日本切换到节点 5
   sing-run jp --nodes               # 列出日本的所有节点
-  sing-run jp --check-nodes         # 真实代理检测当前源的日本节点
+  sing-run jp --check-nodes         # 检测所有源的日本节点可用性与延迟
 
 源操作（必须指定区域）:
   sing-run jp --source <源>         # 日本切换指定源
