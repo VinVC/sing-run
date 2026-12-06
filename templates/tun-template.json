@@ -38,7 +38,13 @@
                     ".corp",
                     ".localdomain",
                     ".intranet",
-                    ".private"
+                    ".private",
+                    ".test",
+                    ".in-addr.arpa",
+                    ".ip6.arpa"
+                ],
+                "domain_regex": [
+                    "^[^.]+$"
                 ],
                 "server": "internal-dns"
             },
@@ -62,7 +68,7 @@
             },
             {
                 "rule_set": "cn",
-                "server": "direct-dns"
+                "server": "internal-dns"
             }
         ],
         "final": "proxy-dns",
@@ -158,6 +164,12 @@
             {
                 "protocol": "dns",
                 "action": "hijack-dns"
+            },
+            {
+                "domain_regex": [
+                    "^[^.]+$"
+                ],
+                "outbound": "direct"
             },
             "{{CUSTOM_ROUTE_RULES}}",
             {

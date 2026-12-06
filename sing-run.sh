@@ -375,6 +375,11 @@ _sing_run_disable_auto_route() {
   done
   
   if [[ $found -eq 0 ]]; then
+    if type _sing_instance_any_tun_running >/dev/null 2>&1 &&
+       ! _sing_instance_any_tun_running &&
+       type _sing_system_restore_tun_dns >/dev/null 2>&1; then
+      _sing_system_restore_tun_dns
+    fi
     echo "当前没有实例启用 TUN 代理"
   fi
 }

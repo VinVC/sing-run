@@ -403,6 +403,7 @@ sing-run jp --tun
 - 需要 root 权限（会提示输入密码）
 - 同时只能有一个实例启用 TUN（自动互斥）
 - 切换节点/源会自动保持 TUN 模式
+- 自动接管活跃网卡 DNS 防止同网段网关/IPv6 DNS 绕过 TUN，同时保留 DHCP 内网 DNS（`.lan`/`.local`/`.internal`/`.corp`、无点主机名及 `--add-direct` 域名仍走内网解析），停止或关闭 TUN 时自动恢复原 DNS
 - 中国大陆 IP 会在系统路由层绕过 TUN，走真实网卡直连
 - `sing-run status` 中 🌐 标记表示 TUN 已启用
 

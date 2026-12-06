@@ -36,9 +36,18 @@ _sing_system_get_all_dns() {
   done
 }
 
+_sing_system_is_tun_dns_ip() {
+  local ip="$1"
+  [[ "$ip" =~ '^172\.19\.([0-9]{1,3}\.)[0-9]{1,3}$' ]] && return 0
+  [[ "$ip" =~ '^198\.1[89]\.([0-9]{1,3}\.)[0-9]{1,3}$' ]] && return 0
+  [[ "${ip:l}" == fd21:3b74:9c5a:* ]] && return 0
+  return 1
+}
+
 _sing_system_is_private_ipv4() {
   local ip="$1"
   [[ "$ip" == *:* ]] && return 1
+  _sing_system_is_tun_dns_ip "$ip" && return 1
   [[ "$ip" =~ '^10\.([0-9]{1,3}\.){2}[0-9]{1,3}$' ]] && return 0
   [[ "$ip" =~ '^192\.168\.([0-9]{1,3}\.)[0-9]{1,3}$' ]] && return 0
   if [[ "$ip" =~ '^172\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$' ]]; then
@@ -48,20 +57,71 @@ _sing_system_is_private_ipv4() {
   return 1
 }
 
-# Return the private resolver supplied by the current corporate network.
+# Read raw DHCP-assigned DNS servers on macOS physical interfaces.
+# Unlike scutil --dns, ipconfig getpacket still reports the router/corporate
+# DHCP DNS server while TUN has overridden the active service's DNS settings.
+_sing_system_get_dhcp_dns() {
+  [[ "$OSTYPE" == darwin* ]] || return 0
+  command -v ipconfig >/dev/null 2>&1 || return 0
+
+  local -a devs=()
+  local default_dev="" dev="" packet="" ip=""
+  default_dev=$(route -n get default 2>/dev/null | awk '/interface:/ {print $2; exit}')
+  if [[ "$default_dev" == en[0-9]* ]]; then
+    devs+=("$default_dev")
+  fi
+
+  if command -v networksetup >/dev/null 2>&1; then
+    while IFS= read -r dev; do
+      [[ -n "$dev" ]] && (( ! ${devs[(Ie)$dev]} )) && devs+=("$dev")
+    done < <(
+      networksetup -listnetworkserviceorder 2>/dev/null |
+        sed -nE 's/.*Device: (en[0-9]+)\)$/\1/p'
+    )
+  fi
+
+  (( ${#devs[@]} == 0 )) && devs=(en0)
+
+  for dev in "${devs[@]}"; do
+    packet=$(ipconfig getpacket "$dev" 2>/dev/null) || continue
+    [[ -z "$packet" ]] && continue
+    while IFS= read -r ip; do
+      [[ -n "$ip" ]] && echo "$ip"
+    done < <(
+      printf '%s\n' "$packet" |
+        awk '/domain_name_server/ {print}' |
+        grep -oE '[0-9]{1,3}(\.[0-9]{1,3}){3}'
+    )
+  done
+}
+
+# Return the private resolver supplied by the current LAN / corporate network.
 _sing_system_corp_dns() {
   if [[ -n "${SING_RUN_TUN_CORP_DNS:-}" ]]; then
     echo "${SING_RUN_TUN_CORP_DNS%% *}"
     return 0
   fi
 
-  local server
+  local server saw_tun_dns=0
   for server in $(_sing_system_get_all_dns); do
+    if _sing_system_is_tun_dns_ip "$server"; then
+      saw_tun_dns=1
+      continue
+    fi
     if _sing_system_is_private_ipv4 "$server"; then
       echo "$server"
       return 0
     fi
   done
+
+  if (( saw_tun_dns == 1 )); then
+    for server in $(_sing_system_get_dhcp_dns); do
+      if _sing_system_is_private_ipv4 "$server"; then
+        echo "$server"
+        return 0
+      fi
+    done
+  fi
   return 1
 }
 
@@ -148,6 +208,187 @@ _sing_system_flush_dns_cache() {
     sudo -n dscacheutil -flushcache >/dev/null 2>&1 || true
   sudo -n killall -HUP mDNSResponder >/dev/null 2>&1 || \
     killall -HUP mDNSResponder >/dev/null 2>&1 || true
+}
+
+_sing_system_run_networksetup() {
+  if typeset -f networksetup >/dev/null 2>&1 || [[ $(id -u) -eq 0 ]]; then
+    networksetup "$@"
+  elif sudo -n true 2>/dev/null; then
+    sudo -n networksetup "$@"
+  else
+    networksetup "$@" 2>/dev/null || sudo networksetup "$@"
+  fi
+}
+
+# Emit enabled macOS Ethernet/Wi-Fi services as "Service Name<TAB>enX".
+_sing_system_list_network_services() {
+  [[ "$OSTYPE" == darwin* ]] || return 0
+  command -v networksetup >/dev/null 2>&1 || return 0
+
+  networksetup -listnetworkserviceorder 2>/dev/null | awk '
+    /^\([0-9]+\) / {
+      svc = $0
+      sub(/^\([0-9]+\) /, "", svc)
+      next
+    }
+    /^\(\*\) / {
+      svc = ""
+      next
+    }
+    svc != "" && match($0, /Device: en[0-9]+\)$/) {
+      dev = substr($0, RSTART + 8, RLENGTH - 9)
+      printf "%s\t%s\n", svc, dev
+      svc = ""
+    }
+  '
+}
+
+# Emit enabled macOS services whose physical en* interface currently holds IPv4.
+_sing_system_list_active_services() {
+  local svc dev
+  while IFS=$'\t' read -r svc dev; do
+    [[ -z "$svc" || -z "$dev" ]] && continue
+    if ifconfig "$dev" 2>/dev/null | grep -qE '(^|[[:space:]])inet [0-9]+\.'; then
+      echo "$svc"
+    fi
+  done < <(_sing_system_list_network_services)
+}
+
+_sing_system_tun_dns_backup_file() {
+  echo "${SING_RUN_DIR}/state/tun-dns-backup.json"
+}
+
+# Point active macOS network services at the TUN peer DNS addresses so queries
+# do not leak out of same-subnet LAN gateways (e.g. 192.168.1.1 / fe80::1%en0),
+# while sing-box forwards intranet domains to the DHCP-discovered internal-dns.
+_sing_system_activate_tun_dns() {
+  [[ "$OSTYPE" == darwin* ]] || return 0
+  [[ "${SING_RUN_MANAGE_TUN_DNS:-true}" != "false" ]] || return 0
+  command -v networksetup >/dev/null 2>&1 || return 0
+
+  local ip_cidr="$1"
+  [[ -n "$ip_cidr" ]] || return 0
+
+  # Require an explicit LAN/corp upstream so internal-dns is UDP, never local.
+  local corp_dns
+  corp_dns=$(_sing_system_corp_dns 2>/dev/null) || true
+  [[ -n "$corp_dns" ]] || return 0
+
+  local base_v4="${ip_cidr%%/*}"
+  local tun_dns_v4="${base_v4%.*}.2"
+  local tun_dns_v6="fd21:3b74:9c5a::2"
+  local backup_file
+  backup_file=$(_sing_system_tun_dns_backup_file)
+  mkdir -p "${backup_file:h}"
+
+  local -a services=()
+  local svc
+  while IFS= read -r svc; do
+    [[ -n "$svc" ]] && services+=("$svc")
+  done < <(_sing_system_list_active_services)
+  (( ${#services[@]} > 0 )) || return 0
+
+  local raw line
+  for svc in "${services[@]}"; do
+    raw=$(networksetup -getdnsservers "$svc" 2>/dev/null) || raw=""
+    local -a orig=()
+    if [[ "$raw" != *"There aren't any DNS Servers"* ]]; then
+      while IFS= read -r line; do
+        line="${${line## }%% }"
+        [[ -z "$line" ]] && continue
+        _sing_system_is_tun_dns_ip "$line" && continue
+        orig+=("$line")
+      done <<< "$raw"
+    fi
+
+    BACKUP_FILE="$backup_file" SERVICE_NAME="$svc" ORIG_SERVERS="${(F)orig}" python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["BACKUP_FILE"])
+try:
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+except Exception:
+    data = {}
+
+services = data.setdefault("services", {})
+svc = os.environ["SERVICE_NAME"]
+if svc not in services:
+    services[svc] = [s for s in os.environ.get("ORIG_SERVERS", "").splitlines() if s]
+path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PY
+
+    _sing_system_run_networksetup -setdnsservers "$svc" "$tun_dns_v4" "$tun_dns_v6" >/dev/null 2>&1 || true
+  done
+}
+
+# Restore original DNS settings (DHCP Empty or prior manual servers) on TUN stop.
+_sing_system_restore_tun_dns() {
+  [[ "$OSTYPE" == darwin* ]] || return 0
+  command -v networksetup >/dev/null 2>&1 || return 0
+
+  local backup_file restored=0
+  backup_file=$(_sing_system_tun_dns_backup_file)
+
+  if [[ -f "$backup_file" ]]; then
+    local entry svc servers_joined
+    while IFS=$'\t' read -r svc servers_joined; do
+      [[ -z "$svc" ]] && continue
+      if [[ -z "$servers_joined" ]]; then
+        _sing_system_run_networksetup -setdnsservers "$svc" Empty >/dev/null 2>&1 || true
+      else
+        local -a srv_list=(${(s:,:)servers_joined})
+        _sing_system_run_networksetup -setdnsservers "$svc" "${srv_list[@]}" >/dev/null 2>&1 || true
+      fi
+      restored=1
+    done < <(
+      BACKUP_FILE="$backup_file" python3 - <<'PY' 2>/dev/null
+import json
+import os
+from pathlib import Path
+
+path = Path(os.environ["BACKUP_FILE"])
+try:
+    data = json.loads(path.read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+
+for svc, srvs in (data.get("services") or {}).items():
+    if isinstance(srvs, list):
+        print(f"{svc}\t{','.join(str(x) for x in srvs if x)}")
+PY
+    )
+    rm -f "$backup_file"
+  fi
+
+  # Self-heal any service left pointing solely at sing-run TUN DNS after a crash.
+  local dev="" raw="" line="" has_tun=0 has_other=0
+  svc=""
+  while IFS=$'\t' read -r svc dev; do
+    [[ -z "$svc" ]] && continue
+    raw=$(networksetup -getdnsservers "$svc" 2>/dev/null) || continue
+    [[ "$raw" == *"There aren't any DNS Servers"* ]] && continue
+    has_tun=0
+    has_other=0
+    while IFS= read -r line; do
+      line="${${line## }%% }"
+      [[ -z "$line" ]] && continue
+      if _sing_system_is_tun_dns_ip "$line"; then
+        has_tun=1
+      else
+        has_other=1
+      fi
+    done <<< "$raw"
+    if (( has_tun == 1 && has_other == 0 )); then
+      _sing_system_run_networksetup -setdnsservers "$svc" Empty >/dev/null 2>&1 || true
+      restored=1
+    fi
+  done < <(_sing_system_list_network_services)
+
+  if (( restored == 1 )); then
+    _sing_system_flush_dns_cache
+  fi
 }
 
 # =============================================================================

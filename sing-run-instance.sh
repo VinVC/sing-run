@@ -249,6 +249,20 @@ _sing_instance_is_running() {
   [[ -n "$pid" ]] && ps -p "$pid" > /dev/null 2>&1
 }
 
+# Check if any running instance currently owns TUN auto_route
+_sing_instance_any_tun_running() {
+  local r auto_route_file
+  for r in "${(k)SING_RUN_REGIONS[@]}"; do
+    if _sing_instance_is_running "$r"; then
+      auto_route_file="$SING_RUN_INSTANCES_DIR/$r/state/auto_route.txt"
+      if [[ -f "$auto_route_file" && "$(cat "$auto_route_file")" == "true" ]]; then
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
 # =============================================================================
 # Configuration Generation
 # =============================================================================
@@ -540,6 +554,9 @@ _sing_instance_start() {
     # Persist interface allocation for TUN mode
     if [[ "$auto_route" == "true" && -n "$interface" ]]; then
       _sing_instance_save_interface "$region" "$interface"
+      if type _sing_system_activate_tun_dns >/dev/null 2>&1; then
+        _sing_system_activate_tun_dns "$ip_cidr"
+      fi
       if type _sing_system_flush_dns_cache >/dev/null 2>&1; then
         _sing_system_flush_dns_cache
       fi
@@ -560,6 +577,9 @@ _sing_instance_stop() {
   local region="$1"
   
   if ! _sing_instance_is_running "$region"; then
+    if ! _sing_instance_any_tun_running && type _sing_system_restore_tun_dns >/dev/null 2>&1; then
+      _sing_system_restore_tun_dns
+    fi
     echo "$region 实例未运行"
     return 0
   fi
@@ -604,6 +624,9 @@ _sing_instance_stop() {
     # Clean up interface reservation so it can be reused
     local interface_file="$SING_RUN_INSTANCES_DIR/$region/state/interface.txt"
     [[ -f "$interface_file" ]] && rm -f "$interface_file"
+    if ! _sing_instance_any_tun_running && type _sing_system_restore_tun_dns >/dev/null 2>&1; then
+      _sing_system_restore_tun_dns
+    fi
     # Wait for kernel to fully release sockets (especially root-owned)
     sleep 2
     echo "✓ $region 实例已停止"
@@ -689,6 +712,9 @@ _sing_instance_stop_all() {
   done
   
   if [[ $stopped_count -eq 0 ]]; then
+    if ! _sing_instance_any_tun_running && type _sing_system_restore_tun_dns >/dev/null 2>&1; then
+      _sing_system_restore_tun_dns
+    fi
     echo "没有运行的实例"
   else
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

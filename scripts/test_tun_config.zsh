@@ -181,6 +181,14 @@ assert any(
     rule.get("server") == "internal-dns" and "direct.example.test" in rule.get("domain", []) and ".direct.example.test" in rule.get("domain_suffix", [])
     for rule in dns_rules
 ), "custom direct DNS must use internal DNS with exact and subdomain matchers"
+assert any(
+    rule.get("server") == "internal-dns" and "^[^.]+$" in rule.get("domain_regex", [])
+    for rule in dns_rules
+), "single-label intranet hostnames must use internal-dns"
+assert any(
+    rule.get("outbound") == "direct" and "^[^.]+$" in rule.get("domain_regex", [])
+    for rule in routes
+), "single-label intranet hostnames must route direct"
 PY
 then
   exit 1
@@ -225,4 +233,93 @@ for mode in proxy reverse tun; do
     fi
   done
 done
+
+# Verify TUN DNS takeover preserves DHCP intranet DNS and restores original state.
+if ! (
+  OSTYPE="darwin-test"
+  SING_RUN_DIR="$tmp_dir/dns-lifecycle"
+  mkdir -p "$SING_RUN_DIR/state"
+
+  typeset -A mock_dns=(
+    ["Wi-Fi"]="There aren't any DNS Servers set on Wi-Fi."
+    ["USB LAN"]="10.0.0.53"
+  )
+  dscacheutil() { :; }
+  killall() { :; }
+  sudo() { "$@"; }
+  route() { echo "  interface: en0"; }
+  ipconfig() {
+    if [[ "$1" == "getpacket" && "$2" == "en0" ]]; then
+      echo "domain_name_server (ip_mult): {192.168.1.1}"
+    fi
+  }
+  ifconfig() {
+    case "$1" in
+      en0) echo "	inet 192.168.1.8 netmask 0xffffff00" ;;
+      en13) echo "	inet 10.0.0.9 netmask 0xffffff00" ;;
+      *) return 1 ;;
+    esac
+  }
+  networksetup() {
+    case "$1" in
+      -listnetworkserviceorder)
+        cat <<'EOF'
+An asterisk (*) denotes that a network service is disabled.
+(1) USB LAN
+(Hardware Port: USB LAN, Device: en13)
+
+(2) Wi-Fi
+(Hardware Port: Wi-Fi, Device: en0)
+
+(*) Disabled Service
+(Hardware Port: Ethernet, Device: en5)
+EOF
+        ;;
+      -getdnsservers)
+        print -r -- "${mock_dns[$2]}"
+        ;;
+      -setdnsservers)
+        local svc="$2"
+        shift 2
+        if [[ "$1" == "Empty" ]]; then
+          mock_dns[$svc]="There aren't any DNS Servers set on $svc."
+        else
+          mock_dns[$svc]="${(F)@}"
+        fi
+        ;;
+    esac
+  }
+
+  # 1) Initial start: scutil --dns has 192.168.1.1
+  _sing_system_get_all_dns() { printf '%s\n' "fe80::1%en0" "192.168.1.1"; }
+  [[ "$(_sing_system_corp_dns)" == "192.168.1.1" ]] || exit 1
+
+  _sing_system_activate_tun_dns "172.19.4.1/30"
+  [[ "${mock_dns[Wi-Fi]}" == $'172.19.4.2\nfd21:3b74:9c5a::2' ]] || exit 1
+  [[ "${mock_dns[USB LAN]}" == $'172.19.4.2\nfd21:3b74:9c5a::2' ]] || exit 1
+
+  # 2) While TUN DNS is active, scutil --dns only shows TUN IPs; corp_dns must
+  #    ignore 172.19.4.2 and recover 192.168.1.1 from DHCP getpacket, and switching
+  #    TUN regions must not overwrite the original pre-TUN backup.
+  _sing_system_get_all_dns() { printf '%s\n' "172.19.4.2" "fd21:3b74:9c5a::2"; }
+  [[ "$(_sing_system_corp_dns)" == "192.168.1.1" ]] || exit 1
+
+  _sing_system_activate_tun_dns "172.19.0.1/30"
+  [[ "${mock_dns[Wi-Fi]}" == $'172.19.0.2\nfd21:3b74:9c5a::2' ]] || exit 1
+
+  # 3) Stop TUN: Wi-Fi returns to DHCP Empty, USB LAN returns to custom 10.0.0.53
+  _sing_system_restore_tun_dns
+  [[ "${mock_dns[Wi-Fi]}" == "There aren't any DNS Servers set on Wi-Fi." ]] || exit 1
+  [[ "${mock_dns[USB LAN]}" == "10.0.0.53" ]] || exit 1
+  [[ ! -e "$(_sing_system_tun_dns_backup_file)" ]] || exit 1
+
+  # 4) Crash self-healing when backup file was lost
+  mock_dns["Wi-Fi"]=$'172.19.4.2\nfd21:3b74:9c5a::2'
+  _sing_system_restore_tun_dns
+  [[ "${mock_dns[Wi-Fi]}" == "There aren't any DNS Servers set on Wi-Fi." ]] || exit 1
+); then
+  echo "TUN DNS lifecycle and DHCP intranet preservation test failed" >&2
+  exit 1
+fi
+
 echo "proxy, reverse proxy, and TUN DNS config regression tests passed"
