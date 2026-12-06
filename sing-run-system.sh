@@ -512,6 +512,125 @@ except (OSError, ValueError, OverflowError):
 PY
 }
 
+# Inspect whether the current user can bind 127.0.0.1:<port> with SO_REUSEADDR.
+# Prints:
+#   FREE      (exit 0) - bind succeeded
+#   LISTENING (exit 1) - an active listener accepts TCP connections on the port
+#   TIME_WAIT (exit 2) - no listener, but kernel PCB (e.g. root-owned TIME_WAIT
+#                        after stopping a TUN instance) blocks non-root bind
+_sing_system_port_bind_state() {
+  local port="$1"
+  python3 - "$port" <<'PY' 2>/dev/null
+import socket
+import sys
+
+port = int(sys.argv[1])
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("127.0.0.1", port))
+    print("FREE")
+    sys.exit(0)
+except OSError:
+    pass
+finally:
+    try:
+        s.close()
+    except Exception:
+        pass
+
+c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+c.settimeout(0.5)
+try:
+    if c.connect_ex(("127.0.0.1", port)) == 0:
+        print("LISTENING")
+        sys.exit(1)
+finally:
+    try:
+        c.close()
+    except Exception:
+        pass
+
+print("TIME_WAIT")
+sys.exit(2)
+PY
+}
+
+# Wait until all given 127.0.0.1 ports can be bound by the current user.
+# Handles macOS cross-UID TIME_WAIT drain (up to 2*MSL = 30s) when downgrading
+# an instance from root TUN mode to unprivileged proxy mode.
+_sing_system_wait_ports_bindable() {
+  local max_time_wait="${SING_RUN_PORT_TIME_WAIT_SECS:-35}"
+  local max_listen="${SING_RUN_PORT_LISTEN_WAIT_SECS:-10}"
+  local -a ports=("$@")
+  local waited=0 printed=0 is_tty=0
+  [[ -t 1 ]] && is_tty=1
+
+  local p state blocked_port="" blocked_state=""
+  while true; do
+    blocked_port=""
+    blocked_state=""
+    for p in "${ports[@]}"; do
+      [[ -z "$p" ]] && continue
+      state=$(_sing_system_port_bind_state "$p")
+      if [[ "$state" != "FREE" ]]; then
+        blocked_port="$p"
+        blocked_state="$state"
+        break
+      fi
+    done
+
+    if [[ -z "$blocked_port" ]]; then
+      if (( printed == 1 )); then
+        if (( is_tty == 1 )); then
+          printf "\r\033[K"
+        else
+          echo ""
+        fi
+      fi
+      return 0
+    fi
+
+    if [[ "$blocked_state" == "LISTENING" ]] && (( waited >= max_listen )); then
+      (( printed == 1 )) && echo ""
+      return 1
+    fi
+    if (( waited >= max_time_wait )); then
+      (( printed == 1 )) && echo ""
+      return 1
+    fi
+
+    ((waited++))
+    if (( is_tty == 1 )); then
+      printf "\r\033[K⏳ 等待系统释放端口 127.0.0.1:%s (%ds)..." "$blocked_port" "$waited"
+      printed=1
+    elif (( printed == 0 )); then
+      printf "⏳ 等待系统释放端口 127.0.0.1:%s..." "$blocked_port"
+      printed=1
+    fi
+    sleep 1
+  done
+}
+
+# Wait until no active listener is accepting connections on the given ports.
+# Used before starting root TUN sing-box (which can bind over TIME_WAIT).
+_sing_system_wait_ports_not_listening() {
+  local max_listen="${SING_RUN_PORT_LISTEN_WAIT_SECS:-10}"
+  local -a ports=("$@")
+  local waited=0 p blocked=""
+
+  while true; do
+    blocked=""
+    for p in "${ports[@]}"; do
+      [[ -n "$p" ]] && _sing_system_is_port_listening "$p" && { blocked="$p"; break; }
+    done
+    [[ -z "$blocked" ]] && return 0
+    (( waited >= max_listen )) && return 1
+    ((waited++))
+    sleep 1
+  done
+}
+
 # =============================================================================
 # Utility Functions
 # =============================================================================

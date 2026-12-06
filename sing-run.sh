@@ -327,13 +327,6 @@ _sing_run_handle_region() {
         
         echo "🔄 重启 $region 实例..."
         _sing_instance_stop "$region"
-        # Wait for port to be fully released before restarting
-        read _ _ socks_port _ _ <<< "$(_sing_instance_get_config "$region")"
-        local wait_count=0
-        while [[ $wait_count -lt 10 ]] && lsof -i ":$socks_port" &>/dev/null 2>&1; do
-          sleep 1
-          ((wait_count++))
-        done
       fi
       
       # Start the instance
@@ -363,13 +356,6 @@ _sing_run_disable_auto_route() {
       echo "🔄 关闭 $region 的 TUN 代理，重启中..."
       _sing_instance_stop "$region"
       echo "false" > "$auto_route_file"
-      # Wait for port to be fully released (TUN/sudo instances need extra time)
-      read _ _ socks_port _ _ <<< "$(_sing_instance_get_config "$region")"
-      local wait_count=0
-      while [[ $wait_count -lt 10 ]] && lsof -i ":$socks_port" &>/dev/null 2>&1; do
-        sleep 1
-        ((wait_count++))
-      done
       _sing_instance_start "$region" "" ""
     fi
   done

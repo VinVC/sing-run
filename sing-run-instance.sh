@@ -343,6 +343,17 @@ _sing_instance_gen_config() {
 # Instance Control
 # =============================================================================
 
+# Restore any instances whose TUN was preempted during a TUN switch
+_sing_instance_restore_demoted() {
+  local demoted=""
+  for demoted in "$@"; do
+    [[ -z "$demoted" ]] && continue
+    echo ""
+    echo "🔄 恢复 $demoted 实例 (普通代理模式)..."
+    _sing_instance_start "$demoted" "" "" || true
+  done
+}
+
 # Start an instance
 _sing_instance_start() {
   local region="$1"
@@ -370,20 +381,22 @@ _sing_instance_start() {
     fi
   fi
   
-  # Enforce auto_route exclusivity: only one instance can have auto_route
+  # Enforce auto_route exclusivity: stop old TUN owner first, start new TUN
+  # immediately so global connectivity stays up, then restore old region in
+  # proxy mode after root-owned TIME_WAIT sockets have had time to drain.
+  local -a demoted_tun_regions=()
+  local other_region="" other_auto_route_file=""
   if [[ "$auto_route" == "true" ]]; then
     for other_region in "${(k)SING_RUN_REGIONS[@]}"; do
       [[ "$other_region" == "$region" ]] && continue
       if _sing_instance_is_running "$other_region"; then
-        local other_auto_route_file="$SING_RUN_INSTANCES_DIR/$other_region/state/auto_route.txt"
+        other_auto_route_file="$SING_RUN_INSTANCES_DIR/$other_region/state/auto_route.txt"
         if [[ -f "$other_auto_route_file" ]] && [[ "$(cat "$other_auto_route_file")" == "true" ]]; then
-          echo "⚠️  $other_region 实例正在使用 TUN 代理，先关闭..."
-          echo "🔄 重启 $other_region 实例 (关闭 TUN)..."
+          echo "⚠️  $other_region 实例正在使用 TUN 代理，先关闭其 TUN..."
           # Stop first (while auto_route.txt is still true, so sudo is used)
           _sing_instance_stop "$other_region"
           echo "false" > "$other_auto_route_file"
-          _sing_instance_start "$other_region" "" ""
-          sleep 1
+          demoted_tun_regions+=("$other_region")
         fi
       fi
     done
@@ -415,6 +428,7 @@ _sing_instance_start() {
   local config_file
   config_file=$(_sing_instance_gen_config "$region" "$node_index" "$auto_route")
   if [[ $? -ne 0 ]]; then
+    _sing_instance_restore_demoted "${demoted_tun_regions[@]}"
     return 1
   fi
   
@@ -461,8 +475,12 @@ _sing_instance_start() {
     sudo -v
     if [[ $? -ne 0 ]]; then
       echo "❌ 需要 root 权限"
+      _sing_instance_restore_demoted "${demoted_tun_regions[@]}"
       return 1
     fi
+    _sing_system_wait_ports_not_listening "$socks_port" "$http_port" || true
+  else
+    _sing_system_wait_ports_bindable "$socks_port" "$http_port" || true
   fi
   
   # Truncate log file to capture fresh output
@@ -494,6 +512,7 @@ _sing_instance_start() {
         echo "日志输出:"
         tail -5 "$log_file" | sed 's/\x1b\[[0-9;]*m//g'
       fi
+      _sing_instance_restore_demoted "${demoted_tun_regions[@]}"
       return 1
     fi
     
@@ -511,6 +530,7 @@ _sing_instance_start() {
           kill "$fail_pid" 2>/dev/null
         fi
       fi
+      _sing_instance_restore_demoted "${demoted_tun_regions[@]}"
       return 1
     fi
     
@@ -522,8 +542,8 @@ _sing_instance_start() {
         break
       fi
     else
-      # Proxy mode: check if SOCKS port is listening
-      if lsof -i ":$socks_port" -sTCP:LISTEN &>/dev/null 2>&1; then
+      # Proxy mode: verify both SOCKS and HTTP ports accept connections
+      if _sing_system_is_port_listening "$socks_port" && _sing_system_is_port_listening "$http_port"; then
         started=true
         break
       fi
@@ -564,10 +584,12 @@ _sing_instance_start() {
 
     # Remember this region as part of the last running set.
     _sing_session_record_region "$region" || true
-    
+
+    _sing_instance_restore_demoted "${demoted_tun_regions[@]}"
     return 0
   else
     echo "❌ 启动失败，请查看日志: $log_file"
+    _sing_instance_restore_demoted "${demoted_tun_regions[@]}"
     return 1
   fi
 }
@@ -656,15 +678,7 @@ _sing_instance_restart() {
   echo "🔄 重启 $region 实例..."
   _sing_instance_stop "$region"
   
-  # Wait for port to be fully released
-  read _ _ socks_port _ _ <<< "$(_sing_instance_get_config "$region")"
-  local wait_count=0
-  while [[ $wait_count -lt 10 ]] && lsof -i ":$socks_port" &>/dev/null 2>&1; do
-    sleep 1
-    ((wait_count++))
-  done
-  
-  # Restart with same settings
+  # Restart with same settings (_sing_instance_start verifies port bindability)
   _sing_instance_start "$region" "" "$auto_route"
 }
 

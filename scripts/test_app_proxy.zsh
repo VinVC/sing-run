@@ -35,6 +35,62 @@ if _sing_system_is_port_listening "$test_port"; then
   fail "closed TCP port was accepted"
 fi
 
+# Verify _sing_system_port_bind_state distinguishes LISTENING vs FREE.
+python3 - "$tmp_dir/bind_port" <<'PY' &
+import socket, sys
+from pathlib import Path
+with socket.socket() as server:
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    server.settimeout(10)
+    Path(sys.argv[1]).write_text(str(server.getsockname()[1]))
+    conn, _ = server.accept()
+    conn.close()
+PY
+bind_pid=$!
+for i in {1..500}; do
+  [[ -s "$tmp_dir/bind_port" ]] && break
+  sleep 0.02
+done
+bind_port="$(cat "$tmp_dir/bind_port")"
+[[ "$(_sing_system_port_bind_state "$bind_port")" == "LISTENING" ]] || fail "active listener was not reported as LISTENING"
+wait "$bind_pid" || fail "bind_port listener failed"
+[[ "$(_sing_system_port_bind_state "$bind_port")" == "FREE" ]] || fail "released port was not reported as FREE"
+
+# Verify dual-port wait drains HTTP TIME_WAIT even when SOCKS is already FREE.
+if ! (
+  sleep() { :; }
+  echo 0 > "$tmp_dir/tw_polls"
+  _sing_system_port_bind_state() {
+    if [[ "$1" == "7810" ]]; then
+      echo "FREE"
+      return 0
+    fi
+    local n=$(( $(cat "$tmp_dir/tw_polls") + 1 ))
+    echo "$n" > "$tmp_dir/tw_polls"
+    if (( n < 3 )); then
+      echo "TIME_WAIT"
+      return 2
+    fi
+    echo "FREE"
+    return 0
+  }
+  SING_RUN_PORT_TIME_WAIT_SECS=5 SING_RUN_PORT_LISTEN_WAIT_SECS=1 \
+    _sing_system_wait_ports_bindable 7810 7811 >/dev/null &&
+    [[ "$(cat "$tmp_dir/tw_polls")" -eq 3 ]]
+); then
+  fail "dual-port wait did not drain HTTP TIME_WAIT across polls"
+fi
+
+if (
+  sleep() { :; }
+  _sing_system_port_bind_state() { echo "LISTENING"; return 1; }
+  SING_RUN_PORT_TIME_WAIT_SECS=10 SING_RUN_PORT_LISTEN_WAIT_SECS=2 \
+    _sing_system_wait_ports_bindable 7810 7811 >/dev/null
+); then
+  fail "persistent LISTENING port must time out"
+fi
+
 # Exercise the actual child environment without launching the real app.
 cat > "$tmp_dir/mock app" <<'SH'
 #!/bin/sh
