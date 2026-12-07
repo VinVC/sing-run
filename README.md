@@ -376,17 +376,17 @@ sing-run --help                       # 完整帮助信息
 
 ```bash
 sing-run chatgpt                      # 用日本实例的 HTTP 代理启动 ChatGPT
-sing-run chatgpt jp                   # 指定区域；请先手动退出 ChatGPT
+sing-run chatgpt jp                   # 指定区域；已挂同代理时直接唤出窗口
 sing-run t3 jp                        # 用日本实例的 HTTP 代理启动 T3 Code
 sing-run antigravity                  # 用日本实例的 HTTP 代理启动 Antigravity
-sing-run antigravity usa              # 指定区域；请先手动退出 Antigravity
+sing-run antigravity usa --restart    # 自动退出正在运行的实例并切换为美国代理重启
 sing-run codex                        # 用台湾实例的 HTTP 代理启动 Codex
 sing-run codex usa                    # 用指定区域的 HTTP 代理启动
 ```
 
 为应用进程设置 `HTTP_PROXY` / `HTTPS_PROXY`（同时设置小写变量），并传入 Electron 的 `--proxy-server`，让原生客户端和界面层的 HTTPS / WebSocket 请求使用同一个本地 HTTP 代理。目标区域必须已经在运行。代理设置仅作用于新启动的应用进程。
 
-`sing-run chatgpt` 在应用仍运行时会提示先手动退出。退出应用后重新执行，代理设置随新进程生效。它使用所选区域当前保存的源和节点。`sing-run codex` 保留原有的自动退出并重新启动应用行为。
+`sing-run chatgpt` / `t3` / `antigravity` 在应用已使用**相同代理**后台驻留时，会直接唤出应用窗口；若应用未挂代理或挂的是其他区域代理，会提示先退出或传入 `-r` / `--restart` 自动退出并重新启动。`sing-run codex` 保留原有的默认自动退出并重新启动行为。
 
 `sing-run t3` 同样默认使用 `jp`，支持安装在 `/Applications` 的 T3 Code Beta 和 T3 Code。请先退出 T3 Code，再执行命令。代理环境会随 T3 进程传给它启动的 Codex 客户端，用于模型请求及远程压缩等任务。若 T3 作为后台服务独立运行，需要在该服务的启动环境中设置代理并重启服务。
 

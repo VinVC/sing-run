@@ -177,7 +177,38 @@ sing-run codex >/dev/null || fail "codex dispatch failed"
 [[ "$(cat "$tmp_dir/selected-proxy")" == "http://127.0.0.1:7831" ]] || fail "Codex default region changed"
 [[ ! -e "$tmp_dir/forbidden" ]] || fail "dispatch changed TUN"
 
+# Same-proxy background process should activate window instead of failing,
+# different-proxy should fail with current proxy hint, and --restart/-r should relaunch.
+_sing_system_is_port_listening() { return 0; }
+pgrep() { echo 4242; }
+_sing_run_proxy_app_cmdline() { print -r -- "\"$tmp_dir/mock app\" --proxy-server=http://127.0.0.1:7811"; }
+_sing_run_proxy_app_activate() { print -r -- "$1" > "$tmp_dir/activated-app"; }
+_sing_run_proxy_app_launch() { touch "$tmp_dir/unexpected-launch"; }
+sing-run antigravity jp > "$tmp_dir/same-proxy.out" || fail "same-proxy background app should activate window"
+[[ "$(cat "$tmp_dir/activated-app")" == "$tmp_dir/mock app" ]] || fail "window activation was not triggered"
+[[ "$(cat "$tmp_dir/same-proxy.out")" == *"已唤出窗口"* ]] || fail "activation message missing"
+[[ ! -e "$tmp_dir/unexpected-launch" ]] || fail "same-proxy activation must not relaunch"
+
+if sing-run antigravity tw > "$tmp_dir/diff-proxy.out"; then
+  fail "different-proxy background app without --restart must fail"
+fi
+[[ "$(cat "$tmp_dir/diff-proxy.out")" == *"当前代理: http://127.0.0.1:7811"* ]] || fail "current proxy missing in error"
+[[ "$(cat "$tmp_dir/diff-proxy.out")" == *"--restart"* ]] || fail "--restart hint missing"
+
+echo 1 > "$tmp_dir/alive"
+_sing_run_proxy_app_quit() { print -r -- "$2" > "$tmp_dir/quit-pid"; rm -f "$tmp_dir/alive"; }
+_sing_run_proxy_app_is_pid_alive() { [[ -e "$tmp_dir/alive" ]]; }
+_sing_run_proxy_app_launch() { printf '%s\n' "$2" > "$tmp_dir/restarted-proxy"; }
+sing-run antigravity tw --restart >/dev/null || fail "--restart failed"
+[[ "$(cat "$tmp_dir/quit-pid")" == "4242" ]] || fail "old PID was not quit on --restart"
+[[ "$(cat "$tmp_dir/restarted-proxy")" == "http://127.0.0.1:7831" ]] || fail "restarted proxy mismatch"
+
+echo 1 > "$tmp_dir/alive"
+sing-run antigravity -r jp >/dev/null || fail "-r before region failed"
+[[ "$(cat "$tmp_dir/restarted-proxy")" == "http://127.0.0.1:7811" ]] || fail "-r proxy mismatch"
+
 _sing_system_is_port_listening() { return 1; }
+pgrep() { return 1; }
 if sing-run chatgpt jp > "$tmp_dir/closed.out"; then
   fail "unreachable HTTP proxy must prevent launch"
 fi

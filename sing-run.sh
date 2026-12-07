@@ -144,12 +144,12 @@ _sing_run_show_help() {
   sing-run sources                  # 列出所有可用源
 
 应用:
-  sing-run chatgpt [区域]           # 用该区域的 HTTP 代理启动 ChatGPT，默认 jp
-                                    # 请先退出 ChatGPT；不重启代理或 TUN
-  sing-run t3 [区域]                # 用该区域的 HTTP 代理启动 T3 Code，默认 jp
-                                    # 请先退出 T3 Code，再重新启动
-  sing-run antigravity [区域]       # 用该区域的 HTTP 代理启动 Antigravity，默认 jp
-                                    # 请先退出 Antigravity，再重新启动
+  sing-run chatgpt [区域] [-r]      # 用该区域的 HTTP 代理启动 ChatGPT，默认 jp
+                                    # 已挂同代理时直接唤出窗口；-r/--restart 重启
+  sing-run t3 [区域] [-r]           # 用该区域的 HTTP 代理启动 T3 Code，默认 jp
+                                    # 已挂同代理时直接唤出窗口；-r/--restart 重启
+  sing-run antigravity [区域] [-r]  # 用该区域的 HTTP 代理启动 Antigravity，默认 jp
+                                    # 已挂同代理时直接唤出窗口；-r/--restart 重启
   sing-run codex [区域]             # 用该区域的 HTTP 代理单独启动 Codex
                                     # 默认 tw，只作用于 Codex 进程
 
@@ -471,36 +471,85 @@ _sing_run_proxy_app_binary() {
   fi
 }
 
+_sing_run_proxy_app_cmdline() {
+  ps -p "$1" -o command= 2>/dev/null
+}
+
+_sing_run_proxy_app_is_pid_alive() {
+  ps -p "$1" >/dev/null 2>&1
+}
+
+_sing_run_proxy_app_activate() {
+  local app="$1"
+  local app_bundle="${app%/Contents/MacOS/*}"
+  if [[ "$app_bundle" != "$app" && -d "$app_bundle" ]]; then
+    open -a "$app_bundle"
+  else
+    open "$app"
+  fi
+}
+
+_sing_run_proxy_app_quit() {
+  local _app="$1" pid="$2"
+  kill -TERM "$pid" 2>/dev/null || true
+}
+
 _sing_run_proxy_app() {
   local app_command="$1" default_region="$2" allow_quit="$3"
   shift 3
-  local region="${1:-$default_region}"
   local app_label="ChatGPT"
   [[ "$app_command" == "codex" ]] && app_label="Codex"
   [[ "$app_command" == "t3" ]] && app_label="T3 Code"
   [[ "$app_command" == "antigravity" ]] && app_label="Antigravity"
 
-  if [[ "$region" == "-h" || "$region" == "--help" ]]; then
+  local region="" force_restart="false" show_help="false" arg=""
+  local -a pos_args=()
+  for arg in "$@"; do
+    case "$arg" in
+      -h|--help)
+        show_help="true"
+        ;;
+      -r|--restart)
+        force_restart="true"
+        ;;
+      -*)
+        echo "错误: 未知选项 '$arg'。用法: sing-run $app_command [区域] [--restart]"
+        return 1
+        ;;
+      *)
+        pos_args+=("$arg")
+        ;;
+    esac
+  done
+
+  if [[ "$show_help" == "true" ]]; then
     cat << EOF
-用法: sing-run $app_command [区域]
+用法: sing-run $app_command [区域] [-r|--restart]
 
 用指定区域正在监听的 HTTP 代理启动 $app_label。
 默认区域是 $default_region。为客户端设置 HTTP_PROXY / HTTPS_PROXY，
 并用 --proxy-server 覆盖界面层的 HTTPS / WebSocket 代理。
 不修改系统代理、登录会话环境变量，也不启动、停止或重启任何代理实例。
 
+选项:
+  -r, --restart   若 $app_label 已在运行，自动退出并用指定区域代理重新启动
+
 示例:
   sing-run $app_command
   sing-run $app_command usa
+  sing-run $app_command usa --restart
 EOF
-    [[ "$allow_quit" == "false" ]] && echo "请先手动退出 $app_label，再运行此命令。"
+    if [[ "$allow_quit" == "false" ]]; then
+      echo "若 $app_label 已在使用相同代理后台运行，将直接唤出窗口；若代理不同，请先退出或加 --restart。"
+    fi
     return 0
   fi
 
-  if [[ $# -gt 1 ]]; then
-    echo "错误: 参数过多。用法: sing-run $app_command [区域]"
+  if [[ ${#pos_args[@]} -gt 1 ]]; then
+    echo "错误: 参数过多。用法: sing-run $app_command [区域] [--restart]"
     return 1
   fi
+  region="${pos_args[1]:-$default_region}"
 
   local region_name="${SING_RUN_REGIONS[$region]}"
   if [[ -z "$region_name" ]]; then
@@ -539,19 +588,40 @@ PY
   )
   old_pid=$(pgrep -f "$process_pattern" | head -1)
   if [[ -n "$old_pid" ]]; then
-    if [[ "$allow_quit" == "false" ]]; then
-      echo "错误: $app_label 正在运行，请先手动退出后再执行 sing-run $app_command $region"
+    local old_cmd="" current_proxy="" tok=""
+    old_cmd=$(_sing_run_proxy_app_cmdline "$old_pid") || old_cmd=""
+    for tok in ${(z)old_cmd}; do
+      tok="${${tok#\"}%\"}"
+      tok="${${tok#\'}%\'}"
+      if [[ "$tok" == --proxy-server=* ]]; then
+        current_proxy="${tok#--proxy-server=}"
+        break
+      fi
+    done
+
+    if [[ "$force_restart" != "true" && "$allow_quit" == "false" ]]; then
+      if [[ "$current_proxy" == "$proxy" ]]; then
+        _sing_run_proxy_app_activate "$app"
+        echo "✓ $app_label 已在运行并使用 $region_name ($region) 的 HTTP 代理 ($proxy)，已唤出窗口"
+        echo "  如需重新启动: sing-run $app_command $region --restart"
+        return 0
+      fi
+      if [[ -n "$current_proxy" ]]; then
+        echo "错误: $app_label 正在运行（当前代理: $current_proxy），请先手动退出后再执行 sing-run $app_command $region（或加 --restart 重启）"
+      else
+        echo "错误: $app_label 正在运行，请先手动退出后再执行 sing-run $app_command $region（或加 --restart 重启）"
+      fi
       return 1
     fi
-    local app_bundle="${app%/Contents/MacOS/*}"
-    osascript -e "quit app \"$app_bundle\"" >/dev/null 2>&1
+
+    _sing_run_proxy_app_quit "$app" "$old_pid"
     local i=0
-    while [[ $i -lt 20 ]] && ps -p "$old_pid" >/dev/null 2>&1; do
-      sleep 1
+    while [[ $i -lt 20 ]] && _sing_run_proxy_app_is_pid_alive "$old_pid"; do
+      sleep 0.5
       i=$((i + 1))
     done
-    if ps -p "$old_pid" >/dev/null 2>&1; then
-      echo "错误: $app_label 仍在运行，请先手动退出后再执行 sing-run $app_command"
+    if _sing_run_proxy_app_is_pid_alive "$old_pid"; then
+      echo "错误: $app_label 仍在运行，请先手动退出后再执行 sing-run $app_command $region"
       return 1
     fi
   fi
