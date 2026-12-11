@@ -428,6 +428,18 @@ do_uninstall() {
     local saved_yes="${OPT_YES:-0}"
     OPT_YES=0
 
+    # Remove the scheduled updater before deleting its worker or data directory.
+    local timer_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    if [ -f "$HOME/Library/LaunchAgents/com.vinvc.sing-run.ruleset-update.plist" ] ||
+       [ -f "$timer_dir/sing-run-ruleset-update.timer" ] || [ -f "$timer_dir/sing-run-ruleset-update.service" ]; then
+        local worker_dir="${OPT_DIR:-$(detect_install_dir)}"
+        if [ ! -f "$worker_dir/scripts/ruleset.py" ]; then
+            err "Cannot find the scheduled updater. Run uninstall --dir with the sing-run installation path."
+            return 1
+        fi
+        python3 -B "$worker_dir/scripts/ruleset.py" auto off || return 1
+    fi
+
     # Remove shell integration
     remove_shell_rc
 

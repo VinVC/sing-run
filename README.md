@@ -184,7 +184,7 @@ SING_RUN_REGION=jp SING_RUN_NODE=0 docker compose up -d sing-run
 docker compose run --rm sing-run sources        # 查看可用源
 docker compose run --rm sing-run regions        # 查看可用区域
 docker compose run --rm sing-run update-nodes   # 更新所有节点
-docker compose run --rm sing-run update-ruleset # 更新路由规则集
+docker compose run --rm sing-run ruleset update # 更新路由规则集
 ```
 
 查看当前区域的节点列表：
@@ -350,8 +350,8 @@ sing-run --rules                      # 显示所有自定义规则
 sing-run --add-proxy example.com      # 添加到代理列表
 sing-run --add-direct corp.com        # 添加到直连列表（本地 DNS + 直连）
 sing-run --del-rule example.com       # 删除规则
-sing-run update-ruleset               # 更新内置路由规则集
-sing-run check-ruleset                # 查看规则集信息和更新时间
+sing-run ruleset update               # 更新内置路由规则集
+sing-run ruleset status               # 查看本地库、最近更新和定时状态
 ```
 
 > 修改规则后会提示是否重启运行中的实例以生效。
@@ -564,6 +564,26 @@ sing-run 包含完整的路由规则集（首次启动时自动下载）：
 - **中国域名/IP** - 国内域名和 IP 直连
 - **内网域名** - `.lan`, `.local` 等内网域名直连
 
+大陆域名分流同时匹配 SagerNet 的主规则集和 MetaCubeX 的补充规则集。两套域名库共用当前模式的 DNS 和出站规则，自定义规则仍然优先。大陆 IP 继续使用 SagerNet 的规则集。
+
+生成配置时会尝试下载缺失的补充库。下载失败且没有可用缓存时，实例继续使用主规则集。
+
+### 管理域名库和 IP 库
+
+```bash
+sing-run ruleset                     # 离线查看 7 个库的状态和来源
+sing-run ruleset update              # 一次更新全部库，逐个校验并替换
+sing-run ruleset auto on             # 开启每日 10:00（本地时间）更新
+sing-run ruleset auto on --at 03:30  # 改为每日 03:30
+sing-run ruleset auto off            # 关闭定时更新
+sing-run ruleset match example.org   # 查本地全部域名库
+sing-run ruleset match 192.0.2.1     # 查 IP 库，支持 IPv4、IPv6
+```
+
+更新失败的库保留已有文件，其他库继续更新。状态页分别显示最近检查时间、内容变更时间和更新结果。域名查询不会发起 DNS 请求。查询退出码 0 表示完整查询且有命中，1 表示完整查询且全部未命中，2 表示输入错误或查询不完整。实际出站还取决于实例模式、自定义规则及路由优先级。
+
+自动更新默认关闭。macOS 使用登录用户的 LaunchAgent，睡眠期间错过的日程在唤醒后合并触发。原生 Linux 使用 systemd 用户 timer，开启 Persistent 补跑。Docker 由宿主机调度，在 Compose 项目目录运行 `docker compose run --rm sing-run ruleset update`，与实例共用数据卷。更新命令不会重启实例。已引用的本地库由 sing-box 监视变更；此前缺失的补充库若尚未写入实例配置，需要重新生成配置后才会参与匹配。
+
 ### 自定义规则
 
 域名规则对所有实例生效，生成时会同时使用 `domain` 和 `domain_suffix` 匹配根域名及其所有子域名。
@@ -746,9 +766,10 @@ sing-run/
 ├── sing-run-source.sh                 # 源查询、订阅更新
 ├── sing-run-node-check.sh             # 节点真实代理检测、检测缓存
 ├── sing-run-rules.sh                  # 域名规则增删查
+├── sing-run-ruleset.sh                # 域名库和 IP 库管理入口
 ├── sing-run-template.sh               # sing-box JSON 配置生成
 ├── sing-run-plugin.sh                 # 插件框架（注册、加载、钩子分发）
-├── sing-run-system.sh                 # 进程管理、TUN 接口、规则集下载
+├── sing-run-system.sh                 # 进程管理、TUN 接口
 ├── sources.sh.example                 # 源配置模板
 ├── sources.sh                         # 用户源配置 (gitignore)
 ├── Dockerfile                         # Docker 镜像定义
@@ -778,7 +799,7 @@ sing-run/
 | 规则管理 | `sing-run-rules.sh` | 自定义代理/直连域名规则，生成 DNS 和路由规则 |
 | 模板引擎 | `sing-run-template.sh` | 基于模板生成 sing-box JSON 配置，注入自定义规则 |
 | 插件框架 | `sing-run-plugin.sh` | 插件发现、注册 API、钩子分发 |
-| 系统工具 | `sing-run-system.sh` | 进程管理、TUN 接口发现、规则集下载、DNS 检测 |
+| 系统工具 | `sing-run-system.sh` | 进程管理、TUN 接口发现、DNS 检测 |
 
 ### 数据流
 
@@ -926,7 +947,7 @@ tail -f ~/.sing-run/instances/jp/logs/sing-box.log
 # 等待所有 "download rule-set" 完成
 ```
 
-也可预先下载：`sing-run update-ruleset`
+也可预先下载：`sing-run ruleset update`
 
 ### 实例无法启动
 

@@ -88,8 +88,56 @@ if ! (
 fi
 
 _sing_system_resolve_ipv4() { return 1; }
-if ! _sing_template_generate_config "" "utun99" "172.19.99.1/30" 7890 7891 "$node_line" "$tmp_dir" true > "$config_file"; then
-  echo "failed to generate TUN config" >&2
+
+SING_RUN_RULESET_DIR="$tmp_dir/rulesets"
+mkdir -p "$SING_RUN_RULESET_DIR"
+domain_fixture="$tmp_dir/domain-rules.json"
+ip_fixture="$tmp_dir/ip-rules.json"
+printf '%s\n' '{"version":1,"rules":[{"domain":["builtin.example.test"]}]}' > "$domain_fixture"
+printf '%s\n' '{"version":1,"rules":[{"ip_cidr":["192.0.2.0/24"]}]}' > "$ip_fixture"
+for filename in "${(@f)$(_sing_ruleset_files_for_template tun-template)}"; do
+  fixture="$domain_fixture"
+  [[ "$filename" == geoip-* ]] && fixture="$ip_fixture"
+  sing-box rule-set compile -o "$SING_RUN_RULESET_DIR/$filename" "$fixture" || exit 1
+done
+
+if ! (
+  mkdir -p "$tmp_dir/bin"
+  printf '#!/bin/sh\nexit 22\n' > "$tmp_dir/bin/curl"
+  chmod +x "$tmp_dir/bin/curl"
+  export PATH="$tmp_dir/bin:$PATH"
+  _sing_template_generate_config "" "utun99" "172.19.99.1/30" 7890 7891 "$node_line" "$tmp_dir" true > "$config_file" &&
+    jq -e 'any(.dns.rules[]; .rule_set == "cn" and .server == "internal-dns")
+      and any(.route.rules[]; .rule_set == "cn" and .outbound == "direct")
+      and all(.route.rule_set[]; .tag != "cn-supplement")' "$config_file" >/dev/null &&
+    sing-box check -c "$config_file" >/dev/null
+) 2> "$tmp_dir/fallback.log"; then
+  cat "$tmp_dir/fallback.log" >&2
+  echo "the original CN rule must remain usable when the supplement cannot be downloaded" >&2
+  exit 1
+fi
+
+supplement_fixture="$tmp_dir/supplement.srs"
+printf '%s\n' '{"version":1,"rules":[{"domain":["supplement.example.test"]}]}' > "$domain_fixture"
+sing-box rule-set compile -o "$supplement_fixture" "$domain_fixture" || exit 1
+
+if ! (
+  cat > "$tmp_dir/bin/curl" <<'MOCK'
+#!/bin/sh
+while [ "$1" != "-o" ]; do shift; done
+cp "$download_response" "$2"
+MOCK
+  export PATH="$tmp_dir/bin:$PATH"
+  export download_response="$supplement_fixture"
+  _sing_template_generate_config "" "utun99" "172.19.99.1/30" 7890 7891 "$node_line" "$tmp_dir" true > "$config_file" || exit 1
+
+  download_response="$domain_fixture"
+  if _sing_ruleset_command update > /dev/null; then
+    exit 1
+  fi
+  cmp -s "$supplement_fixture" "$SING_RUN_RULESET_DIR/geosite-cn-supplement.srs"
+); then
+  echo "the supplement must download on demand and survive a malformed update" >&2
   exit 1
 fi
 
@@ -212,20 +260,27 @@ for mode in proxy reverse tun; do
   auto_route=false
   SING_RUN_REVERSE=false
   default_resolver=proxy-dns
+  cn_dns=direct-dns
+  cn_outbound=direct
   case "$mode" in
-    reverse) SING_RUN_REVERSE=true; default_resolver=direct-dns ;;
-    tun) auto_route=true ;;
+    reverse) SING_RUN_REVERSE=true; default_resolver=direct-dns; cn_dns=proxy-dns; cn_outbound=proxy ;;
+    tun) auto_route=true; cn_dns=internal-dns ;;
   esac
   for private_resolver in 192.168.10.53 ""; do
     if ! _sing_template_generate_config "" "utun99" "172.19.99.1/30" 7890 7891 \
           "$node_line" "$tmp_dir" "$auto_route" > "$config_file" ||
-       ! jq -e --arg resolver "$private_resolver" --arg default "$default_resolver" '
+       ! jq -e --arg resolver "$private_resolver" --arg default "$default_resolver" \
+         --arg cn_dns "$cn_dns" --arg cn_outbound "$cn_outbound" \
+         --arg supplement "$SING_RUN_RULESET_DIR/geosite-cn-supplement.srs" '
          [.dns.servers[] | select(.tag == "internal-dns")] ==
            (if $resolver == "" then [{type: "local", tag: "internal-dns"}]
             else [{type: "udp", tag: "internal-dns", server: $resolver}] end)
          and any(.outbounds[]; .tag == "direct" and .domain_resolver == "internal-dns")
          and any(.outbounds[]; .tag == "proxy" and .domain_resolver == "direct-dns")
          and .route.default_domain_resolver == $default
+         and any(.route.rule_set[]; .tag == "cn-supplement" and .path == $supplement)
+         and any(.dns.rules[]; .rule_set == ["cn", "cn-supplement"] and .server == $cn_dns)
+         and any(.route.rules[]; .rule_set == ["cn", "cn-supplement"] and .outbound == $cn_outbound)
        ' "$config_file" >/dev/null ||
        ! sing-box check -c "$config_file" >/dev/null; then
       echo "DNS config regression in $mode mode (private resolver: ${private_resolver:-none})" >&2

@@ -187,49 +187,8 @@ _sing_template_generate_dns_rules() {
 }
 
 # =============================================================================
-# Rule-set Management
+# Rule-set selection per template
 # =============================================================================
-
-SING_RUN_RULESET_DIR="$SING_RUN_DIR/rulesets"
-
-# Rule-set URL definitions (tag -> filename)
-typeset -A SING_RUN_RULESET_URLS
-SING_RUN_RULESET_URLS[geosite-category-ads-all.srs]="https://fastly.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-category-ads-all.srs"
-SING_RUN_RULESET_URLS[geosite-google.srs]="https://fastly.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-google.srs"
-SING_RUN_RULESET_URLS[geosite-openai.srs]="https://fastly.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-openai.srs"
-SING_RUN_RULESET_URLS[geosite-anthropic.srs]="https://fastly.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-anthropic.srs"
-SING_RUN_RULESET_URLS[geosite-cn.srs]="https://fastly.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-cn.srs"
-SING_RUN_RULESET_URLS[geoip-cn.srs]="https://fastly.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs"
-
-_sing_ruleset_all_files() {
-  printf "%s\n" \
-    "geosite-category-ads-all.srs" \
-    "geosite-google.srs" \
-    "geosite-openai.srs" \
-    "geosite-anthropic.srs" \
-    "geosite-cn.srs" \
-    "geoip-cn.srs"
-}
-
-# Download a single rule-set file
-_sing_ruleset_download_one() {
-  local filename="$1"
-  local url="${SING_RUN_RULESET_URLS[$filename]}"
-  local dest="$SING_RUN_RULESET_DIR/$filename"
-  
-  if [[ -z "$url" ]]; then
-    echo "错误: 未知的规则集文件 '$filename'" >&2
-    return 1
-  fi
-  
-  curl -sL --connect-timeout 10 --max-time 30 -o "$dest" "$url"
-  if [[ $? -eq 0 ]] && [[ -s "$dest" ]]; then
-    return 0
-  else
-    rm -f "$dest"
-    return 1
-  fi
-}
 
 # Return rule-set files referenced by a config template.
 _sing_ruleset_files_for_template() {
@@ -253,211 +212,6 @@ _sing_ruleset_files_for_template() {
         "geoip-cn.srs"
       ;;
   esac
-}
-
-# Ensure requested rule-set files exist locally (download if missing).
-# If no files are provided, ensure every known rule-set.
-_sing_ruleset_ensure() {
-  mkdir -p "$SING_RUN_RULESET_DIR"
-
-  local ruleset_files=("$@")
-  if [[ ${#ruleset_files[@]} -eq 0 ]]; then
-    ruleset_files=("${(@f)$(_sing_ruleset_all_files)}")
-  fi
-  
-  local missing=()
-  for filename in "${ruleset_files[@]}"; do
-    if [[ ! -f "$SING_RUN_RULESET_DIR/$filename" ]]; then
-      missing+=("$filename")
-    fi
-  done
-  
-  if [[ ${#missing[@]} -eq 0 ]]; then
-    return 0
-  fi
-  
-  echo "📥 下载路由规则集 (首次使用，仅需一次)..."
-  local failed=0
-  for filename in "${missing[@]}"; do
-    printf "  %-45s " "$filename"
-    if _sing_ruleset_download_one "$filename"; then
-      echo "✓"
-    else
-      echo "✗"
-      ((failed++))
-    fi
-  done
-  
-  if [[ $failed -gt 0 ]]; then
-    echo "⚠️  $failed 个规则集下载失败，启动可能受影响" >&2
-    return 1
-  fi
-  
-  echo "✓ 规则集就绪"
-  return 0
-}
-
-# Force update all rule-set files
-_sing_ruleset_update() {
-  mkdir -p "$SING_RUN_RULESET_DIR"
-  
-  echo "📥 更新路由规则集..."
-  local failed=0
-  local filename
-  for filename in "${(@f)$(_sing_ruleset_all_files)}"; do
-    printf "  %-45s " "$filename"
-    if _sing_ruleset_download_one "$filename"; then
-      echo "✓"
-    else
-      echo "✗"
-      ((failed++))
-    fi
-  done
-  
-  if [[ $failed -gt 0 ]]; then
-    echo "⚠️  $failed 个规则集更新失败"
-    return 1
-  fi
-  
-  echo "✓ 所有规则集已更新"
-  return 0
-}
-
-_sing_ruleset_file_mtime() {
-  local file="$1"
-  if stat -f "%Sm" -t "%Y-%m-%d %H:%M:%S %z" "$file" >/dev/null 2>&1; then
-    stat -f "%Sm" -t "%Y-%m-%d %H:%M:%S %z" "$file"
-  else
-    stat -c "%y" "$file" 2>/dev/null
-  fi
-}
-
-_sing_ruleset_file_size() {
-  local file="$1"
-  if stat -f "%z" "$file" >/dev/null 2>&1; then
-    stat -f "%z" "$file"
-  else
-    stat -c "%s" "$file" 2>/dev/null
-  fi
-}
-
-_sing_ruleset_remote_mtime() {
-  local url="$1"
-  local headers line value date_value
-  headers=$(curl -fsIL --connect-timeout 5 --max-time 10 "$url" 2>/dev/null) || return 1
-
-  while IFS= read -r line; do
-    line="${line%$'\r'}"
-    if [[ "${line:l}" == last-modified:* ]]; then
-      value="${line#*:}"
-      value="${value##[[:space:]]}"
-    elif [[ "${line:l}" == date:* ]]; then
-      date_value="${line#*:}"
-      date_value="${date_value##[[:space:]]}"
-    fi
-  done <<< "$headers"
-
-  if [[ -n "$value" ]]; then
-    echo "$value"
-    return 0
-  fi
-
-  if _sing_ruleset_github_mtime "$url"; then
-    return 0
-  fi
-
-  if [[ -n "$date_value" ]]; then
-    echo "未提供 Last-Modified，远端响应时间: $date_value"
-    return 0
-  fi
-
-  return 1
-}
-
-_sing_ruleset_github_mtime() {
-  local url="$1"
-  local repo=""
-  local filename="${url:t}"
-
-  case "$url" in
-    *SagerNet/sing-geosite*)
-      repo="SagerNet/sing-geosite"
-      ;;
-    *SagerNet/sing-geoip*)
-      repo="SagerNet/sing-geoip"
-      ;;
-    *)
-      return 1
-      ;;
-  esac
-
-  local api="https://api.github.com/repos/${repo}/commits?sha=rule-set&path=${filename}&per_page=1"
-  local body line value
-  body=$(curl -fsL --connect-timeout 5 --max-time 10 "$api" 2>/dev/null) || return 1
-
-  while IFS= read -r line; do
-    if [[ "$line" == *'"date":'* ]]; then
-      value="${line#*:}"
-      value="${value//\"/}"
-      value="${value//,/}"
-      value="${value##[[:space:]]}"
-      [[ -n "$value" ]] && echo "$value" && return 0
-    fi
-  done <<< "$body"
-
-  return 1
-}
-
-_sing_ruleset_check() {
-  mkdir -p "$SING_RUN_RULESET_DIR"
-
-  local query="$1"
-  local files=()
-  local filename
-  if [[ -n "$query" ]]; then
-    if [[ "$query" == "claude" || "$query" == "anthropic" ]]; then
-      files=("geosite-anthropic.srs")
-    elif [[ -n "${SING_RUN_RULESET_URLS[$query]}" ]]; then
-      files=("$query")
-    elif [[ -n "${SING_RUN_RULESET_URLS[geosite-${query}.srs]}" ]]; then
-      files=("geosite-${query}.srs")
-    elif [[ -n "${SING_RUN_RULESET_URLS[geoip-${query}.srs]}" ]]; then
-      files=("geoip-${query}.srs")
-    else
-      echo "错误: 未知的规则集 '$query'" >&2
-      return 1
-    fi
-  else
-    files=("${(@f)$(_sing_ruleset_all_files)}")
-  fi
-
-  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  echo "                       Ruleset 信息"
-  echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-  echo "目录: $SING_RUN_RULESET_DIR"
-  echo ""
-
-  for filename in "${files[@]}"; do
-    local url="${SING_RUN_RULESET_URLS[$filename]}"
-    local file="$SING_RUN_RULESET_DIR/$filename"
-    local size="未下载"
-    local local_mtime="未下载"
-    local remote_mtime="无法获取"
-
-    if [[ -f "$file" ]]; then
-      size="$(_sing_ruleset_file_size "$file") bytes"
-      local_mtime="$(_sing_ruleset_file_mtime "$file")"
-    fi
-    remote_mtime="$(_sing_ruleset_remote_mtime "$url" || echo "无法获取")"
-
-    echo "规则集: $filename"
-    echo "  本地文件: $file"
-    echo "  大小: $size"
-    echo "  本地更新时间: $local_mtime"
-    echo "  远端更新时间: $remote_mtime"
-    echo "  URL: $url"
-    echo ""
-  done
 }
 
 # =============================================================================
@@ -494,8 +248,14 @@ _sing_template_generate_config() {
   # Ensure rule-set files are available locally (output to stderr to avoid contaminating JSON)
   _sing_ruleset_ensure "${required_rulesets[@]}" >&2
   if [[ $? -ne 0 ]]; then
-    echo "错误: 必需的规则集不可用，无法生成配置。请联网后重试或运行 sing-run update-ruleset。" >&2
+    echo "错误: 必需的规则集不可用，无法生成配置。请联网后重试或运行 sing-run ruleset update。" >&2
     return 1
+  fi
+
+  local cn_supplement="$SING_RUN_RULESET_DIR/geosite-cn-supplement.srs"
+  if [[ ! -s "$cn_supplement" ]] && ! _sing_ruleset_ensure --timeout 8 "${cn_supplement:t}" >&2; then
+    echo "⚠️  大陆域名补充规则集下载失败，继续使用主规则集。" >&2
+    cn_supplement=""
   fi
   
   # Load template
@@ -572,6 +332,7 @@ _sing_template_generate_config() {
   #   (preserving template order so custom rules sit before geoip-cn)
   local result jq_status
   result=$(jq \
+    --arg cn_supplement "$cn_supplement" \
     --slurpfile outbound "$tmp_outbound" \
     --slurpfile custom_route "$tmp_route_custom" \
     --slurpfile custom_dns "$tmp_dns_custom" \
@@ -581,7 +342,11 @@ _sing_template_generate_config() {
        if type == "string" and . == "{{CUSTOM_DNS_RULES}}" then $custom_dns[0][]
        elif type == "string" and . == "{{CUSTOM_PROXY_DNS_RULES}}" then $custom_proxy_dns[0][]
        else . end] |
-     .route.rules = [.route.rules[] | if type == "string" then $custom_route[0][] else . end]' \
+     .route.rules = [.route.rules[] | if type == "string" then $custom_route[0][] else . end] |
+     if $cn_supplement == "" then . else
+       (.dns.rules[], .route.rules[] | select(.rule_set == "cn")).rule_set = ["cn", "cn-supplement"] |
+       .route.rule_set += [{tag: "cn-supplement", type: "local", format: "binary", path: $cn_supplement}]
+     end' \
     "$tmp_template" 2>&1)
   jq_status=$?
   

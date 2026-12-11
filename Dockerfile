@@ -27,11 +27,11 @@ RUN ARCH=$(case "${TARGETARCH:-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64
 
 WORKDIR /app
 
-COPY sing-run.sh sing-run-system.sh sing-run-rules.sh sing-run-template.sh \
-     sing-run-region.sh sing-run-instance.sh sing-run-source.sh sing-run-plugin.sh \
+COPY sing-run.sh sing-run-system.sh sing-run-rules.sh sing-run-ruleset.sh sing-run-template.sh \
+     sing-run-region.sh sing-run-instance.sh sing-run-source.sh sing-run-node-check.sh sing-run-plugin.sh \
      sources.sh.example ./
 COPY templates/ ./templates/
-COPY scripts/parse_uri_subscription.py scripts/subscription_expiry.py ./scripts/
+COPY scripts/parse_uri_subscription.py scripts/subscription_expiry.py scripts/ruleset.py scripts/ruleset_schedule.py ./scripts/
 
 RUN mkdir -p /data /app/plugins /app/custom && \
     ln -sf /data /root/.sing-run

@@ -39,6 +39,8 @@ else
   echo "错误: 无法加载 sing-run-rules.sh 模块" >&2
 fi
 
+source "$SING_RUN_SCRIPT_DIR/sing-run-ruleset.sh"
+
 # Source the template processing module
 if [[ -f "$SING_RUN_SCRIPT_DIR/sing-run-template.sh" ]]; then
   source "$SING_RUN_SCRIPT_DIR/sing-run-template.sh"
@@ -165,8 +167,10 @@ _sing_run_show_help() {
   sing-run --add-proxy <domain>     # 添加域名到代理列表
   sing-run --add-direct <domain>    # 添加域名到直连列表（本地 DNS + 直连）
   sing-run --del-rule <domain>      # 删除域名规则
-  sing-run update-ruleset           # 更新路由规则集 (首次自动下载)
-  sing-run check-ruleset [规则集]    # 查看规则集信息和更新时间
+  sing-run ruleset [status]         # 查看本地库和定时状态
+  sing-run ruleset update           # 一键更新域名库和 IP 库
+  sing-run ruleset auto on [--at HH:MM] | off
+  sing-run ruleset match <域名或IP> # 离线列出所有命中的库
 
 插件:
   sing-run plugin                   # 查看已加载的插件
@@ -826,13 +830,9 @@ sing-run() {
       # Disable TUN transparent proxy on whichever instance has it
       _sing_run_disable_auto_route
       ;;
-    update-ruleset)
-      # Force update rule-set files
-      _sing_ruleset_update
-      ;;
-    check-ruleset)
-      # Show rule-set files and update metadata
-      _sing_ruleset_check "$2"
+    ruleset)
+      shift
+      _sing_ruleset_command "$@"
       ;;
     update-nodes)
       # Update source node subscription
