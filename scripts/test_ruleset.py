@@ -70,6 +70,27 @@ class Rulesets(unittest.TestCase):
             with self.assertRaises(ValueError, msg=value):
                 ruleset.normalize(value)
 
+    def test_status_for_existing_cache(self):
+        name = "geosite-cn.srs"
+        self.cache.mkdir()
+        (self.cache / name).write_bytes((self.root / name).read_bytes())
+
+        def status_text():
+            with io.StringIO() as output, contextlib.redirect_stdout(output), \
+                    patch.object(schedule, "status", return_value="关闭"):
+                ruleset.status(self.cache)
+                return output.getvalue()
+
+        self.assertIn(f"{name}  已缓存\n  暂无检查记录", status_text())
+        self.assertEqual(ruleset.update(self.cache, [name]), 0)
+        checked = ruleset.read_state(self.cache)["files"][name]["checked"]
+        self.assertIn(f"最近检查 {checked} · 内容未变\n", status_text())
+        (self.root / name).write_bytes((self.root / "geosite-google.srs").read_bytes())
+        self.assertEqual(ruleset.update(self.cache, [name]), 0)
+        changed = ruleset.read_state(self.cache)["files"][name]["changed"]
+        self.assertEqual(ruleset.update(self.cache, [name]), 0)
+        self.assertIn(f"内容未变 · 上次内容变更 {changed}", status_text())
+
     def test_partial_update_and_lock_recovery(self):
         self.assertEqual(self.update(), 0)
         file = self.cache / "geosite-cn.srs"

@@ -143,15 +143,22 @@ def status(directory):
     for filename, (kind, name, source, _) in LIBRARIES.items():
         record = state.get("files", {}).get(filename, {})
         path = directory / filename
-        disk = "已缓存" if present(path) else "缺失或为空"
-        changed = record.get("changed", "未知")
-        if present(path) and record and path.stat().st_mtime_ns != record.get("file_mtime_ns"):
+        cached = present(path)
+        disk = "已缓存" if cached else "缺失或为空"
+        changed = record.get("changed")
+        if cached and record and path.stat().st_mtime_ns != record.get("file_mtime_ns"):
             disk += "，文件在上次记录后已变化"
-            changed = "未知"
+            changed = None
         category = "域名" if kind == "geosite" else "IP"
         print(f"{category}  {source} · {name}  {filename}  {disk}")
-        print("  最近检查 {}  内容变更 {}  {}".format(record.get("checked", "未知"),
-              changed, record.get("result", "暂无记录")))
+        details = []
+        if record.get("checked"):
+            details.append(f"最近检查 {record['checked']}")
+        if record.get("result"):
+            details.append(record["result"])
+        if changed:
+            details.append(f"上次内容变更 {changed}")
+        print("  " + " · ".join(details or ["暂无检查记录"]))
     return 0
 
 
