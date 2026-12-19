@@ -184,7 +184,7 @@ _sing_source_list() {
   
   local info_pattern="${SING_RUN_NODE_FILTER_PATTERN:-剩余流量|下次重置|套餐到期|用户群|使用说明}"
   local display_name color file node_count all_names summary cache_file
-  local region_name region_nodes active_node inst_source idx first
+  local region_name region_nodes active_node inst_source idx first cn_idx_line
   
   for source in "${SING_RUN_SOURCE_ORDER[@]}"; do
     display_name="${SING_RUN_SOURCES[$source]}"
@@ -251,7 +251,7 @@ _sing_source_list() {
       local -A cn_indices=()
       local cn_total=0
       if [[ -f "$check_cache_file" ]]; then
-        local cn_idx_line
+        cn_idx_line=""
         while IFS= read -r cn_idx_line; do
           if [[ -n "$cn_idx_line" ]]; then
             cn_indices[$cn_idx_line]=1
