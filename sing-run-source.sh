@@ -19,6 +19,10 @@ _sing_source_parse_defs() {
   typeset -gA SING_RUN_SOURCE_UPDATE_URL
   typeset -ga SING_RUN_SOURCE_ORDER
 
+  SING_RUN_SOURCES=()
+  SING_RUN_SOURCE_FILES=()
+  SING_RUN_SOURCE_COLORS=()
+  SING_RUN_SOURCE_UPDATE_URL=()
   SING_RUN_SOURCE_ORDER=()
 
   local default_colors=(35 33 36 32 34 31)  # magenta yellow cyan green blue red
@@ -29,9 +33,9 @@ _sing_source_parse_defs() {
   for def in "${SING_RUN_SOURCE_DEFS[@]}"; do
     # Split by | and trim whitespace
     local parts=(${(s:|:)def})
-    local name="${${parts[1]## }% }"
-    local code="${${parts[2]}// /}"
-    local url="${${parts[3]## }% }"
+    local name="${${${parts[1]:-}## }% }"
+    local code="${${parts[2]:-}// /}"
+    local url="${${${parts[3]:-}## }% }"
 
     [[ -z "$code" ]] && continue
 
@@ -89,7 +93,7 @@ _sing_source_get_name() {
 # Check if a source code is valid
 _sing_source_is_valid() {
   local source="$1"
-  [[ -n "${SING_RUN_SOURCES[$source]}" ]]
+  [[ -n "${SING_RUN_SOURCES[$source]:-}" ]]
 }
 
 # =============================================================================
@@ -205,8 +209,9 @@ _sing_source_list() {
       "$color" "$source" "$display_name" "$node_count" "$summary"
     echo ""
     
-    # Get all valid node names with a single yq call (same filter as _sing_region_get_nodes)
-    all_names=$(yq e '.proxies[] | select(.name | test("'"$info_pattern"'") | not) | select((.type == "vmess" and .uuid) or (.type == "ss" and .password) or (.type == "vless" and .uuid)) | .name' "$file" 2>/dev/null)
+    # Filter valid node names via the centralized protocol registry
+    local protocols_script="${SING_RUN_SCRIPT_DIR:-${0:A:h}}/scripts/protocols.py"
+    all_names=$(python3 "$protocols_script" filter-names "$file" "$info_pattern" 2>/dev/null)
     
     if [[ -z "$all_names" ]]; then
       echo "    (无有效节点)"
@@ -421,7 +426,7 @@ _sing_source_update() {
   
   # Explicit inputs take precedence over a plugin or the configured default.
   if [[ -z "$input_type" ]]; then
-    local configured_url="${SING_RUN_SOURCE_UPDATE_URL[$source]}"
+    local configured_url="${SING_RUN_SOURCE_UPDATE_URL[$source]:-}"
     if [[ -n "${_sing_source_fetchers[$source]:-}" ]]; then
       input_type="plugin"
       input_value="${_sing_source_fetchers[$source]}"
@@ -470,9 +475,16 @@ _sing_source_update() {
       ;;
     url)
       echo "从 URL 下载..."
-      curl -s -L "$input_value" -o "$temp_raw"
-      if [[ $? -ne 0 ]] || [[ ! -s "$temp_raw" ]]; then
+      local http_code curl_rc
+      http_code=$(curl -s -A "${SING_RUN_SUBSCRIPTION_UA:-sing-run}" -w '%{http_code}' -o "$temp_raw" -L "$input_value")
+      curl_rc=$?
+      if [[ $curl_rc -ne 0 ]] || [[ ! -s "$temp_raw" ]]; then
         echo "错误: 下载失败" >&2
+        rm -f "$temp_raw"
+        return 1
+      fi
+      if [[ "$http_code" =~ '^[0-9]{3}$' ]] && (( http_code >= 400 )); then
+        echo "错误: 下载失败 (HTTP ${http_code})" >&2
         rm -f "$temp_raw"
         return 1
       fi
@@ -503,40 +515,24 @@ _sing_source_update() {
       return 1
     fi
     
-    yq e '{"proxies": [.proxies[] | select(.type == "vmess" or .type == "ss" or .type == "vless") | {
-      "name": .name,
-      "type": .type,
-      "server": .server,
-      "port": .port,
-      "uuid": .uuid,
-      "alterId": (.alterId // 0),
-      "cipher": (.cipher // "auto"),
-      "password": .password,
-      "network": (.network // "tcp"),
-      "tls": (.tls // false),
-      "flow": .flow,
-      "servername": (.servername // .sni),
-      "client-fingerprint": (."client-fingerprint" // .fp),
-      "reality-opts": ."reality-opts"
-    }]}' "$temp_raw" > "$temp_yaml" 2>/dev/null
-    
+    local protocols_script="${SING_RUN_SCRIPT_DIR:-${0:A:h}}/scripts/protocols.py"
+    python3 "$protocols_script" normalize-clash "$temp_raw" "$temp_yaml"
     if [[ $? -ne 0 ]]; then
-      echo "错误: YAML 转换失败" >&2
       rm -f "$temp_raw" "$temp_yaml"
       return 1
     fi
   else
-    # vmess:// / vless:// subscription format (possibly base64 encoded)
+    # URI subscription format (possibly base64 encoded); schemes live in scripts/protocols.py
     echo "检测到订阅格式，正在解析..."
 
-    local uri_parser="${SING_RUN_SCRIPT_DIR:-${0:A:h}}/scripts/parse_uri_subscription.py"
-    if [[ ! -f "$uri_parser" ]]; then
-      echo "错误: 找不到订阅解析脚本: $uri_parser" >&2
+    local protocols_script="${SING_RUN_SCRIPT_DIR:-${0:A:h}}/scripts/protocols.py"
+    if [[ ! -f "$protocols_script" ]]; then
+      echo "错误: 找不到协议注册脚本: $protocols_script" >&2
       rm -f "$temp_raw" "$temp_yaml"
       return 1
     fi
 
-    PYTHONIOENCODING=utf-8 python3 "$uri_parser" "$temp_raw" "$temp_yaml" 2>&1
+    PYTHONIOENCODING=utf-8 python3 "$protocols_script" parse-uri "$temp_raw" "$temp_yaml" 2>&1
     if [[ $? -ne 0 ]]; then
       echo "错误: URI 订阅解析失败" >&2
       rm -f "$temp_raw" "$temp_yaml"
@@ -589,4 +585,345 @@ _sing_source_update() {
   
   echo ""
   echo "更新完成"
+}
+
+# =============================================================================
+# Add / Remove Source Commands
+# =============================================================================
+
+_sing_source_reload() {
+  local sources_file="${SING_RUN_SOURCES_FILE:-$SING_RUN_SCRIPT_DIR/sources.sh}"
+  SING_RUN_SOURCE_DEFS=()
+  if [[ -f "$sources_file" ]]; then
+    source "$sources_file"
+  fi
+  _sing_source_parse_defs
+}
+
+_sing_source_add_help() {
+  cat << 'EOF'
+用法:
+  sing-run add-source                                       # 交互式添加
+  sing-run add-source <命令标识> [备注名] [订阅URL] [选项]
+
+选项:
+  --name <备注名>       列表里给人看的备注名（默认同命令标识）
+  --url <URL>           订阅链接（保存到 sources.sh）
+  --file <文件>         立即从本地文件导入节点（URL 留空）
+  --string <BASE64>     订阅 Base64 内容（保存到 sources.sh）
+  --date YYYY-MM-DD     同时记录订阅到期日期
+  --no-update           仅写入 sources.sh，不立即拉取节点
+  --force               命令标识已存在时覆盖原配置
+  -h, --help            显示此帮助
+
+示例:
+  sing-run add-source mp "MyProvider" --url "https://example.com/sub"
+  sing-run add-source mp "MyProvider" "https://example.com/sub" --date 2027-01-31
+  sing-run add-source mp --file ~/nodes.txt
+  sing-run add-source mp "MyProvider" --no-update   # 例如配合登录下载插件使用
+EOF
+}
+
+_sing_source_add() {
+  local sources_file="${SING_RUN_SOURCES_FILE:-$SING_RUN_SCRIPT_DIR/sources.sh}"
+  local manager="$SING_RUN_SCRIPT_DIR/scripts/manage_sources.py"
+  local code="" display_name="" url_value="" file_value="" string_value=""
+  local expiry_date="" do_update=1 force=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        _sing_source_add_help
+        return 0
+        ;;
+      --name)
+        [[ $# -ge 2 ]] || { echo "错误: --name 缺少参数" >&2; return 2; }
+        display_name="$2"
+        shift 2
+        ;;
+      --url)
+        [[ $# -ge 2 ]] || { echo "错误: --url 缺少参数" >&2; return 2; }
+        url_value="$2"
+        shift 2
+        ;;
+      --file)
+        [[ $# -ge 2 ]] || { echo "错误: --file 缺少参数" >&2; return 2; }
+        file_value="$2"
+        shift 2
+        ;;
+      --string)
+        [[ $# -ge 2 ]] || { echo "错误: --string 缺少参数" >&2; return 2; }
+        string_value="$2"
+        shift 2
+        ;;
+      --date)
+        [[ $# -ge 2 ]] || { echo "错误: --date 缺少参数" >&2; return 2; }
+        expiry_date="$2"
+        shift 2
+        ;;
+      --no-update)
+        do_update=0
+        shift
+        ;;
+      --force)
+        force=1
+        shift
+        ;;
+      --*)
+        echo "错误: 未知选项 '$1'" >&2
+        _sing_source_add_help >&2
+        return 2
+        ;;
+      *)
+        if [[ -z "$code" ]]; then
+          code="$1"
+        elif [[ -z "$display_name" ]]; then
+          display_name="$1"
+        elif [[ -z "$url_value" && -z "$file_value" && -z "$string_value" ]]; then
+          url_value="$1"
+        else
+          echo "错误: 多余的参数 '$1'" >&2
+          _sing_source_add_help >&2
+          return 2
+        fi
+        shift
+        ;;
+    esac
+  done
+
+  if [[ -z "$code" ]]; then
+    if [[ ! -t 0 ]]; then
+      _sing_source_add_help >&2
+      return 2
+    fi
+    printf "命令标识 (敲命令/文件名用，仅限字母/数字/_/-，如 mp): "
+    IFS= read -r code
+    [[ -n "$code" ]] || { echo "错误: 命令标识不能为空" >&2; return 2; }
+    printf "备注名 (列表展示用) [%s]: " "$code"
+    IFS= read -r display_name
+    [[ -n "$display_name" ]] || display_name="$code"
+    printf "订阅 URL / Base64 (可留空): "
+    IFS= read -r url_value
+    printf "到期日期 YYYY-MM-DD (可留空): "
+    IFS= read -r expiry_date
+  fi
+
+  [[ -n "$display_name" ]] || display_name="$code"
+
+  local stored_source="$url_value"
+  if [[ -z "$stored_source" && -n "$string_value" ]]; then
+    stored_source="$string_value"
+  fi
+  local input_modes=0
+  [[ -n "$url_value" ]] && input_modes=$((input_modes + 1))
+  [[ -n "$file_value" ]] && input_modes=$((input_modes + 1))
+  [[ -n "$string_value" ]] && input_modes=$((input_modes + 1))
+  if (( input_modes > 1 )); then
+    echo "错误: --url、--file、--string 只能指定其中一个" >&2
+    return 2
+  fi
+
+  if [[ -n "$expiry_date" ]]; then
+    if ! python3 -c 'import datetime, sys; d = datetime.date.fromisoformat(sys.argv[1]); assert d.isoformat() == sys.argv[1]' "$expiry_date" 2>/dev/null; then
+      echo "错误: 请使用 YYYY-MM-DD 格式的有效日期。" >&2
+      return 2
+    fi
+  fi
+
+  local -a py_args=(add --file "$sources_file" --code "$code" --name "$display_name" --url "$stored_source")
+  (( force )) && py_args+=(--replace)
+  python3 "$manager" "${py_args[@]}" || return $?
+
+  _sing_source_reload
+
+  if [[ -n "$expiry_date" ]]; then
+    _sing_source_update_date "$code" "$expiry_date" || return $?
+  fi
+
+  echo "✓ 已添加订阅源: ${display_name} (${code})"
+
+  if (( ! do_update )); then
+    echo "提示: 可稍后运行 'sing-run update-nodes ${code}' 拉取节点"
+    return 0
+  fi
+
+  local -a update_args=("$code")
+  if [[ -n "$file_value" ]]; then
+    update_args+=(--file "$file_value")
+  elif [[ -n "$string_value" ]]; then
+    update_args+=(--string "$string_value")
+  elif [[ -z "$stored_source" && -z "${_sing_source_fetchers[$code]:-}" && ! -f "$SING_RUN_SCRIPT_DIR/data/$code" ]]; then
+    echo "提示: 未提供订阅 URL，可稍后运行 'sing-run update-nodes ${code} --url <URL>' 导入节点"
+    return 0
+  fi
+
+  if ! _sing_source_update "${update_args[@]}"; then
+    echo "提示: 源 '${code}' 已写入 ${sources_file}，可稍后重试: sing-run update-nodes ${code}" >&2
+    return 1
+  fi
+}
+
+_sing_source_remove_help() {
+  cat << 'EOF'
+用法:
+  sing-run remove-source <命令标识> [-y|--yes] [--force] [--keep-files]
+  sing-run rm-source <命令标识> ...     # remove-source 的别名
+
+选项:
+  -y, --yes             跳过确认提示
+  --force               即使有运行中的实例使用该源也强制清除
+  --keep-files          仅从 sources.sh 移除，保留本地节点与缓存文件
+  -h, --help            显示此帮助
+
+清理范围:
+  - sources.sh 中对应的 SING_RUN_SOURCE_DEFS 条目
+  - proxies-<命令标识>.yaml
+  - ~/.sing-run/subscription-expiry/<命令标识>.date
+  - ~/.sing-run/node-checks/<命令标识>/
+  - data/<命令标识>（若存在）
+  - 各区域 state/source.txt 中对该源的引用
+EOF
+}
+
+_sing_source_remove() {
+  local sources_file="${SING_RUN_SOURCES_FILE:-$SING_RUN_SCRIPT_DIR/sources.sh}"
+  local manager="$SING_RUN_SCRIPT_DIR/scripts/manage_sources.py"
+  local code="" assume_yes=0 force=0 keep_files=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -h|--help)
+        _sing_source_remove_help
+        return 0
+        ;;
+      -y|--yes)
+        assume_yes=1
+        shift
+        ;;
+      --force)
+        force=1
+        assume_yes=1
+        shift
+        ;;
+      --keep-files)
+        keep_files=1
+        shift
+        ;;
+      --*)
+        echo "错误: 未知选项 '$1'" >&2
+        _sing_source_remove_help >&2
+        return 2
+        ;;
+      *)
+        if [[ -z "$code" ]]; then
+          code="$1"
+        else
+          echo "错误: 多余的参数 '$1'" >&2
+          _sing_source_remove_help >&2
+          return 2
+        fi
+        shift
+        ;;
+    esac
+  done
+
+  if [[ -z "$code" ]]; then
+    _sing_source_remove_help >&2
+    return 2
+  fi
+  if [[ ! "$code" =~ '^[A-Za-z0-9][A-Za-z0-9_-]*$' || "$code" == "all" ]]; then
+    echo "错误: 无效的命令标识 '$code'" >&2
+    return 2
+  fi
+
+  local in_config=0
+  if python3 "$manager" list --file "$sources_file" | python3 -c 'import json,sys; code=sys.argv[1]; sys.exit(0 if any(x["code"]==code for x in json.load(sys.stdin)) else 1)' "$code" 2>/dev/null; then
+    in_config=1
+  fi
+
+  local proxies_dir="${SING_RUN_PROXIES_DIR:-$SING_RUN_DIR}"
+  local proxies_file="$proxies_dir/proxies-$code.yaml"
+  local expiry_file="$SING_RUN_DIR/subscription-expiry/$code.date"
+  local checks_dir="$SING_RUN_DIR/node-checks/$code"
+  local data_file="$SING_RUN_SCRIPT_DIR/data/$code"
+
+  local -a targets=()
+  (( in_config )) && targets+=("sources.sh 中的 '${code}' 配置")
+  if (( ! keep_files )); then
+    [[ -f "$proxies_file" ]] && targets+=("$proxies_file")
+    [[ -f "$expiry_file" ]] && targets+=("$expiry_file")
+    [[ -d "$checks_dir" ]] && targets+=("$checks_dir")
+    [[ -f "$data_file" ]] && targets+=("$data_file")
+  fi
+
+  local -a running_regions=() stale_state_files=()
+  local region state_file saved_source
+  for region in "${SING_RUN_REGION_ORDER[@]}"; do
+    state_file="$SING_RUN_INSTANCES_DIR/$region/state/source.txt"
+    [[ -f "$state_file" ]] || continue
+    saved_source="$(<"$state_file")"
+    saved_source="${saved_source//$'\n'/}"
+    saved_source="${saved_source//$'\r'/}"
+    if [[ "$saved_source" == "$code" ]]; then
+      stale_state_files+=("$state_file")
+      if _sing_instance_is_running "$region"; then
+        running_regions+=("$region")
+      fi
+    fi
+  done
+
+  if (( ! in_config && ${#targets[@]} == 0 && ${#stale_state_files[@]} == 0 )); then
+    echo "错误: 未找到源 '${code}' 及其相关文件" >&2
+    return 1
+  fi
+
+  if (( ${#running_regions[@]} > 0 && ! force )); then
+    echo "错误: 以下运行中的实例正在使用源 '${code}': ${(j:, :)running_regions}" >&2
+    echo "请先停止对应实例（sing-run stop ${running_regions[1]}），或加 --force 强制清除" >&2
+    return 1
+  fi
+
+  if (( ! assume_yes )); then
+    if [[ ! -t 0 ]]; then
+      echo "错误: 非交互模式下请加 -y/--yes 确认清除源 '${code}'" >&2
+      return 2
+    fi
+    echo "即将清除订阅源 '${code}':"
+    local item
+    for item in "${targets[@]}"; do
+      echo "  - $item"
+    done
+    for item in "${stale_state_files[@]}"; do
+      echo "  - $item"
+    done
+    printf "确认清除? [y/N] "
+    local reply
+    IFS= read -r reply
+    if [[ "${reply:l}" != "y" && "${reply:l}" != "yes" ]]; then
+      echo "已取消"
+      return 0
+    fi
+  fi
+
+  if (( in_config )); then
+    python3 "$manager" remove --file "$sources_file" --code "$code" || return $?
+  fi
+
+  if (( ! keep_files )); then
+    [[ -f "$proxies_file" ]] && rm -f "$proxies_file"
+    [[ -f "$expiry_file" ]] && rm -f "$expiry_file"
+    [[ -d "$checks_dir" ]] && rm -rf "$checks_dir"
+    [[ -f "$data_file" ]] && rm -f "$data_file"
+  fi
+
+  for state_file in "${stale_state_files[@]}"; do
+    rm -f "$state_file"
+  done
+
+  _sing_source_reload
+  echo "✓ 已清除订阅源: ${code}"
+
+  if (( ${#running_regions[@]} > 0 )); then
+    echo "警告: 运行中的实例 (${(j:, :)running_regions}) 仍在内存中使用旧配置，请按需执行 sing-run stop/restart" >&2
+  fi
 }

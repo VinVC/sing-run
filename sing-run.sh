@@ -156,6 +156,8 @@ _sing_run_show_help() {
                                     # 默认 tw，只作用于 Codex 进程
 
 维护:
+  sing-run add-source [命令标识] [备注名] [URL]  # 一键添加订阅源并拉取节点
+  sing-run remove-source <命令标识> [-y]        # 一键清除订阅源及相关缓存
   sing-run update-nodes              # 更新所有源的节点列表
   sing-run update-nodes <源>        # 更新指定源的节点列表
   sing-run update-nodes <源> --url <URL>  # 从指定 URL 更新
@@ -849,14 +851,28 @@ sing-run() {
           _sing_source_update "$s" "$@" || update_status=1
           echo ""
         done
+        _sing_core_check_update
+        _sing_core_print_update_notice
         return "$update_status"
       else
-        _sing_source_update "$@"
+        local update_status=0
+        _sing_source_update "$@" || update_status=$?
+        _sing_core_check_update
+        _sing_core_print_update_notice
+        return "$update_status"
       fi
       ;;
     update-date)
       shift
       _sing_source_update_date "$@"
+      ;;
+    add-source)
+      shift
+      _sing_source_add "$@"
+      ;;
+    remove-source|rm-source)
+      shift
+      _sing_source_remove "$@"
       ;;
     --help|-h)
       # Show help

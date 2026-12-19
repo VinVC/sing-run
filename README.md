@@ -340,8 +340,8 @@ sing-run update-date mp YYYY-MM-DD   # 手动记录指定源的到期日期
 到期当天显示 `0 天`，次日起隐藏。日期保存在本机的 `~/.sing-run/subscription-expiry/`。
 
 支持的输入格式：
-- **Clash YAML** - 包含 `proxies:` 的 YAML 配置（vmess / ss / vless）
-- **vmess:// / vless:// 订阅** - base64 编码的链接列表（含 Reality / Vision）
+- **Clash YAML** - 包含 `proxies:` 的 YAML 配置（vmess / ss / vless / trojan）
+- **vmess:// / vless:// / trojan:// 订阅** - base64 编码的链接列表（含 Reality / Vision / Trojan TLS）
 
 ### 域名规则
 

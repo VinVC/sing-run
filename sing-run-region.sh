@@ -32,6 +32,9 @@ SING_RUN_REGION_ORDER=(tw hk jp sg usa in kr uk de ca au fr ru tr ar ua)
 # Region State Management (managed per-instance in sing-run-instance.sh)
 # =============================================================================
 
+# Protocol registry script (captured at load time so ${0:A:h} works when sourced standalone)
+SING_RUN_PROTOCOLS_SCRIPT="${SING_RUN_SCRIPT_DIR:-${0:A:h}}/scripts/protocols.py"
+
 # =============================================================================
 # Region Node Retrieval
 # =============================================================================
@@ -75,77 +78,12 @@ _sing_region_get_nodes() {
   # Use configured filter pattern (from sources.sh) or default
   local info_pattern="${SING_RUN_NODE_FILTER_PATTERN:-剩余流量|下次重置|套餐到期|用户群|使用说明}"
   
-  # yq → JSON, then jq filters nodes and packs VLESS TLS/Reality opts.
-  # (This yq build does not support if/then object construction reliably.)
-  node_data=$(
-    yq e -o=json '.proxies // []' "$proxies_file" 2>/dev/null \
-      | jq -c --arg region "$region_name" --arg info "$info_pattern" '
-          [
-            .[]
-            | select((.name // "") | test($region))
-            | select((.name // "") | test($info) | not)
-            | select(
-                (.type == "vmess" and .uuid)
-                or (.type == "ss" and .password)
-                or (.type == "vless" and .uuid)
-              )
-            | {
-                name: .name,
-                type: (.type // "vmess"),
-                server: .server,
-                port: (.port | tostring),
-                uuid: (.uuid // "-"),
-                password: (.password // "-"),
-                cipher: (.cipher // "-"),
-                alterId: ((.alterId // 0) | tostring),
-                opts: (
-                  if .type == "vless" then
-                    {
-                      flow: (.flow // ""),
-                      network: (.network // "tcp"),
-                      security: (
-                        if ."reality-opts" then "reality"
-                        elif .tls == true then "tls"
-                        else "none" end
-                      ),
-                      sni: ((.servername // .sni // "") | tostring),
-                      fp: ((."client-fingerprint" // .fp // "") | tostring),
-                      pbk: ((."reality-opts"."public-key" // "") | tostring),
-                      sid: ((."reality-opts"."short-id" // "") | tostring)
-                    }
-                  else {} end
-                )
-              }
-          ]
-        ' 2>/dev/null
-  )
-
-  if [[ -n "$node_data" && "$node_data" != "[]" ]]; then
-    local name type server port uuid password cipher alterId opts_b64
-    while IFS=$'\t' read -r name type server port uuid password cipher alterId opts_b64; do
-      if [[ -n "$name" ]]; then
-        # Keep "-" placeholders in the node line so consecutive empty fields
-        # do not collapse when splitting on "::::".
-        [[ -z "$uuid" ]] && uuid="-"
-        [[ -z "$password" ]] && password="-"
-        [[ -z "$cipher" ]] && cipher="-"
-        [[ -z "$alterId" ]] && alterId="0"
-        [[ -z "$opts_b64" ]] && opts_b64=""
-
-        nodes+=("${name}::::${type}::::${server}::::${port}::::${uuid}::::${password}::::${cipher}::::${alterId}::::${opts_b64}")
-      fi
-    done < <(printf '%s' "$node_data" | jq -r '.[] | [
-      .name,
-      .type,
-      .server,
-      .port,
-      .uuid,
-      .password,
-      .cipher,
-      .alterId,
-      (.opts | @json | @base64)
-    ] | @tsv')
-  fi
+  # Filter nodes and pack protocol-specific opts via the centralized protocol registry
+  local protocols_script="${SING_RUN_PROTOCOLS_SCRIPT:-${SING_RUN_SCRIPT_DIR}/scripts/protocols.py}"
+  local line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && nodes+=("$line")
+  done < <(PYTHONIOENCODING=utf-8 python3 "$protocols_script" region-nodes "$proxies_file" "$region_name" "$info_pattern" 2>/dev/null)
   
   # Output nodes
   local node

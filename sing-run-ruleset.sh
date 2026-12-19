@@ -3,7 +3,13 @@
 SING_RUN_RULESET_DIR="$SING_RUN_DIR/rulesets"
 
 _sing_ruleset_command() {
+  local rc
   python3 -B "$SING_RUN_SCRIPT_DIR/scripts/ruleset.py" --directory "$SING_RUN_RULESET_DIR" "$@"
+  rc=$?
+  if [[ "${1:-}" == "update" ]]; then
+    _sing_core_check_update
+  fi
+  return $rc
 }
 
 _sing_ruleset_ensure() {

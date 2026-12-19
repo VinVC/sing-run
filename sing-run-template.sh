@@ -8,6 +8,7 @@
 
 # Template directory (SING_RUN_SCRIPT_DIR should be set by main script)
 SING_RUN_TEMPLATES_DIR="${SING_RUN_SCRIPT_DIR:-${0:A:h}}/templates"
+SING_RUN_PROTOCOLS_SCRIPT="${SING_RUN_SCRIPT_DIR:-${0:A:h}}/scripts/protocols.py"
 
 # =============================================================================
 # Template Loading
@@ -76,83 +77,19 @@ _sing_template_generate_outbound() {
     fi
   fi
   
-  # Generate JSON based on node type
-  # Note: "domain_resolver": "direct-dns" is critical to avoid DNS loopback.
-  # Without it, resolving the proxy server's domain goes through proxy-dns
-  # which depends on the proxy itself, creating a circular dependency.
-  if [[ "$node_type" == "ss" ]]; then
-    # Shadowsocks
-    cat <<EOF
-{
-            "type": "shadowsocks",
-            "tag": "proxy",
-            "server": "$outbound_server",
-            "server_port": $node_port,
-            "method": "${node_cipher:-aes-256-gcm}",
-            "password": "$node_password",
-            "domain_resolver": "direct-dns"
-        }
-EOF
-  elif [[ "$node_type" == "vless" ]]; then
-    # VLESS (+ optional TLS / Reality / Vision flow)
-    jq -n \
-      --arg server "$outbound_server" \
-      --argjson port "$node_port" \
-      --arg uuid "$node_uuid" \
-      --argjson opts "$node_opts" '
-      {
-        type: "vless",
-        tag: "proxy",
-        server: $server,
-        server_port: $port,
-        uuid: $uuid,
-        domain_resolver: "direct-dns"
-      }
-      + (if (($opts.flow // "") | tostring | length) > 0 then {flow: ($opts.flow | tostring)} else {} end)
-      + (
-          if ($opts.security == "reality" or $opts.security == "tls") then
-            {
-              tls: (
-                {
-                  enabled: true,
-                  server_name: (($opts.sni // "") | tostring)
-                }
-                + (
-                    if (($opts.fp // "") | tostring | length) > 0 then
-                      {utls: {enabled: true, fingerprint: ($opts.fp | tostring)}}
-                    else {} end
-                  )
-                + (
-                    if $opts.security == "reality" then
-                      {
-                        reality: {
-                          enabled: true,
-                          public_key: (($opts.pbk // "") | tostring),
-                          short_id: (($opts.sid // "") | tostring)
-                        }
-                      }
-                    else {} end
-                  )
-              )
-            }
-          else {} end
-        )
-      '
-  else
-    # VMess (default)
-    cat <<EOF
-{
-            "type": "vmess",
-            "tag": "proxy",
-            "server": "$outbound_server",
-            "server_port": $node_port,
-            "uuid": "$node_uuid",
-            "security": "auto",
-            "alter_id": ${node_alter_id:-0},
-            "domain_resolver": "direct-dns"
-        }
-EOF
-  fi
+  # Generate sing-box outbound JSON via the centralized protocol registry
+  local protocols_script="${SING_RUN_PROTOCOLS_SCRIPT:-${SING_RUN_SCRIPT_DIR}/scripts/protocols.py}"
+  jq -n \
+    --arg type "${node_type:-vmess}" \
+    --arg server "$outbound_server" \
+    --argjson port "$node_port" \
+    --arg uuid "$node_uuid" \
+    --arg password "$node_password" \
+    --arg cipher "$node_cipher" \
+    --arg alter_id "${node_alter_id:-0}" \
+    --argjson opts "$node_opts" \
+    '{type: $type, server: $server, port: $port, uuid: $uuid, password: $password, cipher: $cipher, alter_id: $alter_id, opts: $opts}' \
+    | python3 "$protocols_script" outbound
 }
 
 # =============================================================================

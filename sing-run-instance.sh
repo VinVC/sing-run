@@ -1141,4 +1141,5 @@ _sing_instance_status() {
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
   fi
   echo ""
+  _sing_core_print_update_notice
 }

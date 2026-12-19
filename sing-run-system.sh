@@ -210,6 +210,25 @@ _sing_system_flush_dns_cache() {
     killall -HUP mDNSResponder >/dev/null 2>&1 || true
 }
 
+# Throttled sing-box stable update check (writes local cache, never fails callers).
+_sing_core_check_update() {
+  [[ "${SING_RUN_SKIP_CORE_CHECK:-}" == "1" ]] && return 0
+  local script="${SING_RUN_SCRIPT_DIR:-}/scripts/sing_box_update.py"
+  local cache="${SING_RUN_DIR:-}/state/sing-box-update.json"
+  local interval="${SING_RUN_CORE_CHECK_INTERVAL_HOURS:-24}"
+  [[ -f "$script" && -n "${SING_RUN_DIR:-}" ]] || return 0
+  python3 "$script" check --cache "$cache" --interval-hours "$interval" "$@" >/dev/null 2>&1 || true
+}
+
+# Offline-only reminder shown at the end of `sing-run status`.
+_sing_core_print_update_notice() {
+  [[ "${SING_RUN_SKIP_CORE_CHECK:-}" == "1" ]] && return 0
+  local script="${SING_RUN_SCRIPT_DIR:-}/scripts/sing_box_update.py"
+  local cache="${SING_RUN_DIR:-}/state/sing-box-update.json"
+  [[ -f "$script" && -f "$cache" ]] || return 0
+  python3 "$script" status --cache "$cache" 2>/dev/null || true
+}
+
 _sing_system_run_networksetup() {
   if typeset -f networksetup >/dev/null 2>&1 || [[ $(id -u) -eq 0 ]]; then
     networksetup "$@"
