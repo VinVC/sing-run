@@ -328,8 +328,12 @@ _sing_instance_gen_config() {
   fi
   
   # Plugin post-config hook: let plugins inject outbounds/routes
-  local template_name=""
-  [[ "$auto_route" == "true" ]] && template_name="tun" || template_name="proxy"
+  local template_name="proxy"
+  if [[ "$auto_route" == "true" ]]; then
+    template_name="tun"
+  elif [[ "${SING_RUN_REVERSE:-}" == "true" ]]; then
+    template_name="reverse-proxy"
+  fi
   config=$(_sing_plugin_post_config "$config" "$template_name" "$auto_route")
   
   # Write configuration to file

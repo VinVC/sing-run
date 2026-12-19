@@ -758,7 +758,9 @@ sing-run() {
   fi
   
   # Plugin pre-command hook: let plugins intercept commands
-  _sing_plugin_pre_command "$@" && return 0
+  if _sing_plugin_pre_command "$@"; then
+    return "${_sing_plugin_cmd_status:-0}"
+  fi
   
   # Parse first argument
   case "$first_arg" in

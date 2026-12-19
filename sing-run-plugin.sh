@@ -32,6 +32,9 @@ typeset -ga _sing_hooks_status_count=()
 typeset -ga _sing_hooks_stop_all=()
 typeset -ga _sing_hooks_help=()
 
+typeset -gi _sing_plugin_cmd_handled=0
+typeset -gi _sing_plugin_cmd_status=0
+
 # =============================================================================
 # Plugin Search Paths
 # =============================================================================
@@ -58,13 +61,36 @@ sing_source_fetcher() {
   _sing_source_fetchers[$source]="$handler"
 }
 
+# Optional helper for pre_command handlers to consume a command while
+# preserving its real exit code (legacy handlers returning 0 still work).
+sing_command_result() {
+  _sing_plugin_cmd_handled=1
+  _sing_plugin_cmd_status="${1:-0}"
+  return 0
+}
+
+_sing_hook_append_unique() {
+  local hook_name="$1" func_name="$2"
+  case "$hook_name" in
+    pre_command)  (( ${_sing_hooks_pre_command[(Ie)$func_name]} ))  || _sing_hooks_pre_command+=("$func_name") ;;
+    post_config)  (( ${_sing_hooks_post_config[(Ie)$func_name]} ))  || _sing_hooks_post_config+=("$func_name") ;;
+    status)       (( ${_sing_hooks_status[(Ie)$func_name]} ))       || _sing_hooks_status+=("$func_name") ;;
+    status_count) (( ${_sing_hooks_status_count[(Ie)$func_name]} )) || _sing_hooks_status_count+=("$func_name") ;;
+    stop_all)     (( ${_sing_hooks_stop_all[(Ie)$func_name]} ))     || _sing_hooks_stop_all+=("$func_name") ;;
+    help)         (( ${_sing_hooks_help[(Ie)$func_name]} ))         || _sing_hooks_help+=("$func_name") ;;
+    *) return 1 ;;
+  esac
+}
+
 sing_hook() {
-  local hook_name=$1 func_name=$2
-  local arr_name="_sing_hooks_${hook_name}"
-  if (( ${(P)+arr_name} )); then
-    eval "${arr_name}+=(\"\$func_name\")"
-  else
+  local hook_name="$1" func_name="$2"
+  if [[ -z "$hook_name" || -z "$func_name" ]]; then
+    echo "sing_hook: usage: sing_hook <hook_name> <func_name>" >&2
+    return 1
+  fi
+  if ! _sing_hook_append_unique "$hook_name" "$func_name"; then
     echo "sing_hook: unknown hook '${hook_name}'" >&2
+    return 1
   fi
 }
 
@@ -73,19 +99,51 @@ sing_hook() {
 # =============================================================================
 
 _sing_plugin_pre_command() {
+  local handler rc
+  _sing_plugin_cmd_handled=0
+  _sing_plugin_cmd_status=0
   for handler in "${_sing_hooks_pre_command[@]}"; do
-    "$handler" "$@"
-    [[ $? -eq 0 ]] && return 0
+    if "$handler" "$@"; then
+      rc=0
+    else
+      rc=$?
+    fi
+    if (( _sing_plugin_cmd_handled )); then
+      return 0
+    fi
+    if (( rc == 0 )); then
+      _sing_plugin_cmd_handled=1
+      _sing_plugin_cmd_status=0
+      return 0
+    fi
   done
   return 1
 }
 
 _sing_plugin_post_config() {
-  local config=$1; shift
+  local config="$1"; shift
+  local handler next rc
   for handler in "${_sing_hooks_post_config[@]}"; do
-    config=$("$handler" "$config" "$@")
+    if next=$("$handler" "$config" "$@"); then
+      rc=0
+    else
+      rc=$?
+    fi
+    if (( rc != 0 )); then
+      echo "⚠️  插件钩子 $handler 执行失败 (exit $rc)，保留上一份配置" >&2
+      continue
+    fi
+    if [[ -z "$next" ]]; then
+      echo "⚠️  插件钩子 $handler 输出为空，保留上一份配置" >&2
+      continue
+    fi
+    if command -v jq >/dev/null 2>&1 && ! printf "%s" "$next" | jq -e 'type == "object"' >/dev/null 2>&1; then
+      echo "⚠️  插件钩子 $handler 输出不是合法 JSON 对象，保留上一份配置" >&2
+      continue
+    fi
+    config="$next"
   done
-  printf "%s" "$config"
+  printf "%s\n" "$config"
 }
 
 _sing_plugin_status() {
@@ -121,20 +179,41 @@ _sing_plugin_help() {
 # Plugin Loader
 # =============================================================================
 
+_sing_plugin_reset() {
+  _sing_plugin_registry=()
+  _sing_source_fetchers=()
+  _sing_hooks_pre_command=()
+  _sing_hooks_post_config=()
+  _sing_hooks_status=()
+  _sing_hooks_status_count=()
+  _sing_hooks_stop_all=()
+  _sing_hooks_help=()
+  _sing_plugin_cmd_handled=0
+  _sing_plugin_cmd_status=0
+}
+
 _sing_plugin_load_all() {
-  local dir plugin_path
+  _sing_plugin_reset
+  local dir plugin_path plugin_name
+  local -A loaded=()
 
   for dir in "${SING_PLUGIN_PATH[@]}"; do
     [[ -d "$dir" ]] || continue
 
     # Directory plugins: <dir>/<name>/init.zsh
     for plugin_path in "$dir"/*/init.zsh(N); do
+      plugin_name="${${plugin_path:h}:t}"
+      [[ -n "${loaded[$plugin_name]:-}" ]] && continue
+      loaded[$plugin_name]="$plugin_path"
       SING_PLUGIN_DIR="${plugin_path:h}"
       source "$plugin_path"
     done
 
     # Single-file plugins: <dir>/<name>.zsh (skip init.zsh in subdirs)
     for plugin_path in "$dir"/*.zsh(N); do
+      plugin_name="${${plugin_path:t}%.zsh}"
+      [[ -n "${loaded[$plugin_name]:-}" ]] && continue
+      loaded[$plugin_name]="$plugin_path"
       SING_PLUGIN_DIR="${plugin_path:h}"
       source "$plugin_path"
     done
