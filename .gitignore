@@ -1,3 +1,5 @@
 sources.sh
 /data/
 custom/
+__pycache__/
+*.pyc
