@@ -23,6 +23,7 @@
 # =============================================================================
 
 typeset -gA _sing_plugin_registry=()
+typeset -gA _sing_plugin_sources=()
 typeset -gA _sing_source_fetchers=()
 
 typeset -ga _sing_hooks_pre_command=()
@@ -54,6 +55,9 @@ fi
 sing_plugin() {
   local name=$1 desc=$2
   _sing_plugin_registry[$name]="$desc"
+  if [[ -n "${_sing_loading_plugin_path:-}" ]]; then
+    _sing_plugin_sources[$name]="$_sing_loading_plugin_path"
+  fi
 }
 
 sing_source_fetcher() {
@@ -181,6 +185,7 @@ _sing_plugin_help() {
 
 _sing_plugin_reset() {
   _sing_plugin_registry=()
+  _sing_plugin_sources=()
   _sing_source_fetchers=()
   _sing_hooks_pre_command=()
   _sing_hooks_post_config=()
@@ -194,7 +199,7 @@ _sing_plugin_reset() {
 
 _sing_plugin_load_all() {
   _sing_plugin_reset
-  local dir plugin_path plugin_name
+  local dir plugin_path plugin_name _sing_loading_plugin_path=""
   local -A loaded=()
 
   for dir in "${SING_PLUGIN_PATH[@]}"; do
@@ -206,6 +211,7 @@ _sing_plugin_load_all() {
       [[ -n "${loaded[$plugin_name]:-}" ]] && continue
       loaded[$plugin_name]="$plugin_path"
       SING_PLUGIN_DIR="${plugin_path:h}"
+      _sing_loading_plugin_path="$plugin_path"
       source "$plugin_path"
     done
 
@@ -215,11 +221,21 @@ _sing_plugin_load_all() {
       [[ -n "${loaded[$plugin_name]:-}" ]] && continue
       loaded[$plugin_name]="$plugin_path"
       SING_PLUGIN_DIR="${plugin_path:h}"
+      _sing_loading_plugin_path="$plugin_path"
       source "$plugin_path"
     done
   done
 
   unset SING_PLUGIN_DIR
+}
+
+_sing_plugin_short_path() {
+  local p="$1"
+  if [[ -n "${HOME:-}" && "$p" == "$HOME/"* ]]; then
+    print -r -- "~/${p#$HOME/}"
+  else
+    print -r -- "$p"
+  fi
 }
 
 # =============================================================================
@@ -232,8 +248,30 @@ _sing_plugin_list() {
     return
   fi
 
-  for name in "${(@k)_sing_plugin_registry}"; do
-    local desc="${_sing_plugin_registry[$name]}"
-    printf "  \033[1m%-12s\033[0m %s\n" "$name" "$desc"
+  local name desc src logical_path real_path pad=""
+  local -i width=12
+  for name in "${(@ok)_sing_plugin_registry}"; do
+    (( ${#name} > width )) && width=${#name}
+  done
+  printf -v pad "%*s" "$width" ""
+
+  for name in "${(@ok)_sing_plugin_registry}"; do
+    desc="${_sing_plugin_registry[$name]}"
+    printf "  \033[1m%-${width}s\033[0m  %s\n" "$name" "$desc"
+    src="${_sing_plugin_sources[$name]:-}"
+    if [[ -n "$src" ]]; then
+      logical_path="${src:a}"
+      real_path="${src:A}"
+      if [[ "$real_path" != "$logical_path" ]]; then
+        printf "  %s  \033[2m来源: %s -> %s\033[0m\n" \
+          "$pad" \
+          "$(_sing_plugin_short_path "$logical_path")" \
+          "$(_sing_plugin_short_path "$real_path")"
+      else
+        printf "  %s  \033[2m来源: %s\033[0m\n" \
+          "$pad" \
+          "$(_sing_plugin_short_path "$logical_path")"
+      fi
+    fi
   done
 }

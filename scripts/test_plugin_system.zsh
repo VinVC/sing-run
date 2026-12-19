@@ -117,6 +117,22 @@ cfg_out="$(_sing_plugin_post_config "{\"base\":1}" "tun" "true" 2>"$err_file")"
 printf "%s" "$cfg_out" | jq -e ".base == 1 and .chained == true" >/dev/null || { echo "FAIL: post_config output=$cfg_out"; exit 1; }
 [[ "$(grep -c "保留上一份配置" "$err_file")" == "4" ]] || { echo "FAIL: expected 4 warnings, got: $(cat "$err_file")"; exit 1; }
 
+# Plugin source path display (regular and symlinked plugin)
+_sing_plugin_load_all
+[[ "${_sing_plugin_sources[dup]}" == "$TMP_ROOT/p1/dup/init.zsh" ]] || { echo "FAIL: dup source=${_sing_plugin_sources[dup]:-}"; exit 1; }
+[[ "${_sing_plugin_sources[chain]}" == "$TMP_ROOT/p1/chain/init.zsh" ]] || { echo "FAIL: chain source=${_sing_plugin_sources[chain]:-}"; exit 1; }
+list_out="$(_sing_plugin_list)"
+[[ "$list_out" == *"来源:"*"p1/dup/init.zsh"* ]] || { echo "FAIL: _sing_plugin_list missing dup source: $list_out"; exit 1; }
+mkdir -p "$TMP_ROOT/link-target/sym"
+cat > "$TMP_ROOT/link-target/sym/init.zsh" <<EOF
+sing_plugin "sym" "Symlink test"
+EOF
+ln -s "$TMP_ROOT/link-target/sym" "$TMP_ROOT/p1/sym"
+_sing_plugin_load_all
+sym_out="$(_sing_plugin_list)"
+[[ "$sym_out" == *"p1/sym/init.zsh -> "*"link-target/sym/init.zsh"* ]] || { echo "FAIL: symlink source arrow missing: $sym_out"; exit 1; }
+rm -rf "$TMP_ROOT/p1/sym" "$TMP_ROOT/link-target"
+
 echo "PASS: plugin framework"
 ' _ "$REPO_DIR" "$TMP_ROOT"
 
