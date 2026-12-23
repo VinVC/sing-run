@@ -73,6 +73,11 @@
             "type": "direct",
             "tag": "direct",
             "domain_resolver": "internal-dns"
+        },
+        {
+            "type": "direct",
+            "tag": "cn-direct",
+            "domain_resolver": "direct-dns"
         }
     ],
     "route": {
@@ -141,7 +146,7 @@
             },
             {
                 "rule_set": "cn",
-                "outbound": "direct"
+                "outbound": "cn-direct"
             },
             {
                 "rule_set": "geoip-cn",

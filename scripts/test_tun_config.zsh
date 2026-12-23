@@ -107,8 +107,8 @@ if ! (
   chmod +x "$tmp_dir/bin/curl"
   export PATH="$tmp_dir/bin:$PATH"
   _sing_template_generate_config "" "utun99" "172.19.99.1/30" 7890 7891 "$node_line" "$tmp_dir" true > "$config_file" &&
-    jq -e 'any(.dns.rules[]; .rule_set == "cn" and .server == "internal-dns")
-      and any(.route.rules[]; .rule_set == "cn" and .outbound == "direct")
+    jq -e 'any(.dns.rules[]; .rule_set == "cn" and .server == "direct-dns")
+      and any(.route.rules[]; .rule_set == "cn" and .outbound == "cn-direct")
       and all(.route.rule_set[]; .tag != "cn-supplement")' "$config_file" >/dev/null &&
     sing-box check -c "$config_file" >/dev/null
 ) 2> "$tmp_dir/fallback.log"; then
@@ -261,10 +261,10 @@ for mode in proxy reverse tun; do
   SING_RUN_REVERSE=false
   default_resolver=proxy-dns
   cn_dns=direct-dns
-  cn_outbound=direct
+  cn_outbound=cn-direct
   case "$mode" in
     reverse) SING_RUN_REVERSE=true; default_resolver=direct-dns; cn_dns=proxy-dns; cn_outbound=proxy ;;
-    tun) auto_route=true; cn_dns=internal-dns ;;
+    tun) auto_route=true ;;
   esac
   for private_resolver in 192.168.10.53 ""; do
     if ! _sing_template_generate_config "" "utun99" "172.19.99.1/30" 7890 7891 \
@@ -281,6 +281,9 @@ for mode in proxy reverse tun; do
          and any(.route.rule_set[]; .tag == "cn-supplement" and .path == $supplement)
          and any(.dns.rules[]; .rule_set == ["cn", "cn-supplement"] and .server == $cn_dns)
          and any(.route.rules[]; .rule_set == ["cn", "cn-supplement"] and .outbound == $cn_outbound)
+         and (if $cn_outbound == "cn-direct" then
+           any(.outbounds[]; .tag == $cn_outbound and .type == "direct" and .domain_resolver == $cn_dns)
+         else true end)
        ' "$config_file" >/dev/null ||
        ! sing-box check -c "$config_file" >/dev/null; then
       echo "DNS config regression in $mode mode (private resolver: ${private_resolver:-none})" >&2
