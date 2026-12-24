@@ -42,6 +42,33 @@ _sing_instance_is_running() {
   [[ "$1" == "jp" || "$1" == "tw" ]]
 }
 
+(
+  SING_RUN_INSTANCES_DIR="$tmp_dir/tun-interfaces"
+  _sing_instance_ensure_dirs jp
+  _sing_instance_ensure_dirs tw
+  _sing_instance_save_interface jp utun6
+  _sing_instance_save_interface tw utun7
+
+  _sing_instance_is_running() { [[ "$1" == "tw" ]]; }
+  ifconfig() { [[ "$1" == "utun6" ]]; }
+  [[ "$(_sing_instance_alloc_interface jp)" == "utun8" ]] || fail "TUN allocation should skip occupied and claimed interfaces"
+  [[ "$(<"$SING_RUN_INSTANCES_DIR/jp/state/interface.txt")" == "utun6" ]] || fail "allocation should preserve the saved hint until startup"
+
+  ifconfig() { return 1; }
+  [[ "$(_sing_instance_alloc_interface jp)" == "utun6" ]] || fail "TUN allocation should reuse a free saved interface"
+
+  ifconfig() { return 0; }
+  if _sing_instance_get_config jp true >/dev/null 2>&1; then
+    fail "TUN configuration should fail when every interface is occupied"
+  fi
+
+  _sing_instance_get_pid() { echo 12345; }
+  _sing_core_print_update_notice() { :; }
+  echo true > "$SING_RUN_INSTANCES_DIR/tw/state/auto_route.txt"
+  echo '{"inbounds":[{"type":"tun","interface_name":"utun8"}]}' > "$(_sing_instance_get_config_file tw)"
+  [[ "$(_sing_instance_status)" == *"utun8 · 172.19.12.1/30"* ]] || fail "status should report the running TUN interface from its config"
+) || exit 1
+
 entry=$(_sing_session_entry_for_region jp) || fail "entry build failed"
 [[ "$(jq -r '.node_name' <<< "$entry")" == '日本 "A"' ]] || fail "node name with quotes was not kept"
 [[ "$(jq -r '.tun' <<< "$entry")" == "true" ]] || fail "tun flag was not recorded"

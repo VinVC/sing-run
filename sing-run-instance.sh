@@ -38,74 +38,47 @@ _sing_instance_region_to_num() {
   echo "${SING_RUN_INSTANCE_MAP[$region]:-0}"
 }
 
-# Find next available utun interface (starting from utun6)
-# Checks both system interfaces (ifconfig) and other instances' saved interfaces
+# Find an available utun interface, trying the saved name first.
 _sing_instance_find_utun() {
-  local exclude_region="${1:-}"  # Region to exclude from saved interface check
-  local start_num=6  # Start from utun6 to avoid conflicts with system interfaces
-  local max_num=255
-  
+  local exclude_region="$1"
+  local preferred_interface="${2:-}"
+  local region iface_file candidate
+
   # Collect interfaces already claimed by other running instances
   local -a claimed_interfaces=()
   for region in "${(k)SING_RUN_REGIONS[@]}"; do
     [[ "$region" == "$exclude_region" ]] && continue
-    local iface_file="$SING_RUN_INSTANCES_DIR/$region/state/interface.txt"
+    iface_file="$SING_RUN_INSTANCES_DIR/$region/state/interface.txt"
     if [[ -f "$iface_file" ]] && _sing_instance_is_running "$region"; then
       claimed_interfaces+=("$(cat "$iface_file")")
     fi
   done
-  
-  for ((i=start_num; i<=max_num; i++)); do
-    local candidate="utun$i"
-    # Check if system already has this interface
-    if ifconfig "$candidate" &>/dev/null 2>&1; then
+
+  for candidate in "$preferred_interface" utun{6..255}; do
+    [[ "$candidate" == utun<6-255> ]] || continue
+    if ifconfig "$candidate" >/dev/null 2>&1; then
       continue
     fi
-    # Check if another running instance claimed this interface
     if (( ${claimed_interfaces[(Ie)$candidate]} )); then
       continue
     fi
     echo "$candidate"
     return 0
   done
-  
-  # Fallback if all are taken (unlikely)
-  echo "utun6"
+
+  echo "没有可用的 TUN 接口（utun6 至 utun255）" >&2
+  return 1
 }
 
-# Get saved interface for an instance, or allocate a new one
-# Pure function: returns interface name without persisting to disk
+# Read the saved preference without reserving an interface on disk.
 _sing_instance_alloc_interface() {
   local region="$1"
   local interface_file="$SING_RUN_INSTANCES_DIR/$region/state/interface.txt"
-  
-  # Check saved interface - but validate it's not conflicting
+  local preferred_interface=""
   if [[ -f "$interface_file" ]]; then
-    local saved_iface=$(cat "$interface_file")
-    local conflict=false
-    
-    # Check if another running instance is using this interface
-    for other_region in "${(k)SING_RUN_REGIONS[@]}"; do
-      [[ "$other_region" == "$region" ]] && continue
-      local other_file="$SING_RUN_INSTANCES_DIR/$other_region/state/interface.txt"
-      if [[ -f "$other_file" ]] && _sing_instance_is_running "$other_region"; then
-        if [[ "$(cat "$other_file")" == "$saved_iface" ]]; then
-          conflict=true
-          break
-        fi
-      fi
-    done
-    
-    if [[ "$conflict" == "false" ]]; then
-      echo "$saved_iface"
-      return 0
-    fi
-    # Conflict detected, re-allocate
+    preferred_interface=$(<"$interface_file")
   fi
-  
-  # Allocate new interface (exclude this region from conflict check)
-  local interface=$(_sing_instance_find_utun "$region")
-  echo "$interface"
+  _sing_instance_find_utun "$region" "$preferred_interface"
 }
 
 # Persist interface allocation to disk (call after successful TUN start)
@@ -118,6 +91,7 @@ _sing_instance_save_interface() {
 }
 
 # Get instance configuration for a region
+# The optional third argument reuses an interface selected for this launch.
 # Returns: interface ip_cidr socks_port http_port config_dir
 # interface is "_" when TUN is not enabled; callers should treat "_" as empty
 _sing_instance_get_config() {
@@ -127,7 +101,10 @@ _sing_instance_get_config() {
   
   local interface="_"
   if [[ "$auto_route" == "true" ]]; then
-    interface=$(_sing_instance_alloc_interface "$region")
+    interface="${3:-}"
+    if [[ -z "$interface" ]]; then
+      interface=$(_sing_instance_alloc_interface "$region") || return 1
+    fi
   fi
   local ip_cidr="172.19.$((instance_num * 4)).1/30"
   local socks_port=$((7800 + instance_num * 10))
@@ -267,14 +244,15 @@ _sing_instance_any_tun_running() {
 # Configuration Generation
 # =============================================================================
 
-# Generate sing-box config for an instance
+# Generate sing-box config for an instance with an optional preselected TUN interface.
 _sing_instance_gen_config() {
   local region="$1"
   local node_index="${2:-0}"
   local auto_route="${3:-false}"
   
-  # Get instance configuration
-  read interface ip_cidr socks_port http_port config_dir <<< "$(_sing_instance_get_config "$region" "$auto_route")"
+  local instance_config interface ip_cidr socks_port http_port config_dir
+  instance_config=$(_sing_instance_get_config "$region" "$auto_route" "${4:-}") || return 1
+  read -r interface ip_cidr socks_port http_port config_dir <<< "$instance_config"
   [[ "$interface" == "_" ]] && interface=""
   
   # Get source for this instance
@@ -411,8 +389,12 @@ _sing_instance_start() {
     node_index=$(_sing_instance_get_node "$region")
   fi
   
-  # Get instance configuration first (needed for config_dir)
-  read interface ip_cidr socks_port http_port config_dir <<< "$(_sing_instance_get_config "$region" "$auto_route")"
+  local instance_config interface ip_cidr socks_port http_port config_dir
+  if ! instance_config=$(_sing_instance_get_config "$region" "$auto_route"); then
+    _sing_instance_restore_demoted "${demoted_tun_regions[@]}"
+    return 1
+  fi
+  read -r interface ip_cidr socks_port http_port config_dir <<< "$instance_config"
   [[ "$interface" == "_" ]] && interface=""
   
   # Ensure instance directories exist before any file operations
@@ -430,7 +412,7 @@ _sing_instance_start() {
   fi
   
   local config_file
-  config_file=$(_sing_instance_gen_config "$region" "$node_index" "$auto_route")
+  config_file=$(_sing_instance_gen_config "$region" "$node_index" "$auto_route" "$interface")
   if [[ $? -ne 0 ]]; then
     _sing_instance_restore_demoted "${demoted_tun_regions[@]}"
     return 1
@@ -1053,16 +1035,16 @@ _sing_instance_status() {
       
       local pid=$(_sing_instance_get_pid "$region")
       
-      # Check auto_route status first (needed for get_config)
-      local auto_route_flag=""
-      local instance_auto_route="false"
+      # Read the running instance's configured interface without allocating one.
+      local auto_route_flag="" interface=""
       local auto_route_file="$SING_RUN_INSTANCES_DIR/$region/state/auto_route.txt"
       if [[ -f "$auto_route_file" ]] && [[ "$(cat "$auto_route_file")" == "true" ]]; then
         auto_route_flag=" 🌐"
-        instance_auto_route="true"
+        interface=$(jq -r 'first(.inbounds[]? | select(.type == "tun") | .interface_name) // empty' \
+          "$(_sing_instance_get_config_file "$region")" 2>/dev/null) || interface=""
       fi
-      read interface ip_cidr socks_port http_port config_dir <<< "$(_sing_instance_get_config "$region" "$instance_auto_route")"
-      [[ "$interface" == "_" ]] && interface=""
+      local ip_cidr socks_port http_port
+      read -r _ ip_cidr socks_port http_port _ <<< "$(_sing_instance_get_config "$region")"
       
       # Source info
       local source=$(_sing_source_get_instance "$region")
@@ -1099,7 +1081,7 @@ _sing_instance_status() {
       status_lines+=("${header}  \033[2m·\033[0m  PID ${pid}")
       # Line 2: network info
       if [[ -n "$auto_route_flag" ]]; then
-        status_lines+=("    ${interface} · ${ip_cidr} · SOCKS \033[36m:${socks_port}\033[0m · HTTP \033[36m:${http_port}\033[0m")
+        status_lines+=("    ${interface:-TUN} · ${ip_cidr} · SOCKS \033[36m:${socks_port}\033[0m · HTTP \033[36m:${http_port}\033[0m")
       else
         status_lines+=("    SOCKS \033[36m:${socks_port}\033[0m · HTTP \033[36m:${http_port}\033[0m")
       fi
