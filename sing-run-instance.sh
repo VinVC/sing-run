@@ -1026,6 +1026,7 @@ _sing_session_print_idle() {
 _sing_instance_status() {
   local running_count=0
   local status_lines=()
+  local ip_cidr socks_port http_port
   
   for region in "${SING_RUN_REGION_ORDER[@]}"; do
     local region_name="${SING_RUN_REGIONS[$region]}"
@@ -1043,7 +1044,6 @@ _sing_instance_status() {
         interface=$(jq -r 'first(.inbounds[]? | select(.type == "tun") | .interface_name) // empty' \
           "$(_sing_instance_get_config_file "$region")" 2>/dev/null) || interface=""
       fi
-      local ip_cidr socks_port http_port
       read -r _ ip_cidr socks_port http_port _ <<< "$(_sing_instance_get_config "$region")"
       
       # Source info
